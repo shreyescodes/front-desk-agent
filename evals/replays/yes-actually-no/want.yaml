@@ -1,0 +1,12 @@
+# What should have happened. `replay run` checks this against the records after every call.
+from_call: b53398f4-135b-4c71-b960-d6a8e68847e5
+clinic: {fault: none}   # switches to set before the call, for example {fault: hangs}
+outcome: choose         # booked, unconfirmed, handed_off, left, or where the call was when it ended
+appointments: 0         # in the clinic's own records
+must_say: []            # lines from core/lines.py that the caller must hear, for example [taken]
+must_not_say: [booked]        # and lines they must not hear, for example [goodbye]
+# wait: seconds of silence before they spoke. over: seconds into the agent's line, if they talked over it.
+turns:
+  - {audio: turn-1.wav, over: 0.5}  # 5.1 s
+  - {audio: turn-2.wav, wait: 0.22}  # 5.8 s
+  - {audio: turn-3.wav, wait: 0.26}  # 2.8 s

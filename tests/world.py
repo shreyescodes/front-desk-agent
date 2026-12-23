@@ -1,0 +1,597 @@
+"""A small world where everything goes wrong on purpose, with its own clock.
+
+The desk, policy, booking service and reconciler in here are the real ones. Only the clinic, the caller,
+the loudspeaker and the model are played by a seeded random number generator, so any failure can be
+replayed from its seed. The checks at the bottom know the truth independently: they never ask our own
+code whether something was a yes, or whether something was booked.
+"""
+
+import asyncio
+import heapq
+import random
+from collections import Counter
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from core.booking import Bookings
+from core.clinic import ClinicDown, Doctor, Patient, Reply, Slot
+from core.desk import ALARMS, Desk, Spoken
+from core.policy import LONGEST_CALL
+from core.reconciler import Reconciler
+from core.store import AlreadyOpen, Attempt, MemoryStore, Saved
+from core.when import Clock
+from tests import phrases
+
+CANARY = "you are all booked zebra"  # put in every free-text argument the model controls
+DOCTORS = [Doctor(1, "Dr. Patel"), Doctor(2, "Dr. Shah")]
+PATIENTS = [
+    Patient(1, "Maria", "Lopez", date(1985, 3, 5)),
+    Patient(2, "James", "O'Brien", date(2001, 6, 2)),
+    Patient(3, "Priya", "Raman", date(1990, 7, 21)),
+]
+TIMEOUT = 5.0
+NOBODY_WAITS_LONGER_THAN = timedelta(seconds=12)
+# Whether "okay, Wednesday then" is a yes depends on the read-back, so only times that nobody can be offered here.
+ANOTHER_TIME = ["Yeah, at one please.", "Yes, twelve.", "Yes, ten PM.", "Yes, in the afternoon."]
+NOT_A_YES = [w for w in phrases.DOES_NOT_AGREE if w] + ANOTHER_TIME + ["Next week please", "the first one"]
+MEANS = (
+    dict.fromkeys(NOT_A_YES, "other")
+    | dict.fromkeys(phrases.STOPS_IN_THE_MIDDLE, "...")
+    | dict.fromkeys(phrases.STILL_HAPPY, "thanks")
+    | dict.fromkeys(phrases.AGREES + phrases.YES_AND_BYE, "yes")
+    | {"Bye.": "thanks"}  # on its own it settles nothing, and after a yes it does not take it back
+)
+
+
+class Time(Clock):
+    """Nothing here waits for real. advance() wakes whoever is due, in order."""
+
+    def __init__(self) -> None:
+        self.t = datetime(2027, 1, 11, 15, 0, tzinfo=UTC)
+        self._sleepers: list[tuple[datetime, int, asyncio.Future[None]]] = []
+        self._n = 0
+
+    def now(self) -> datetime:
+        return self.t
+
+    async def pause(self, seconds: float) -> None:
+        self._n += 1
+        done: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._sleepers, (self.t + timedelta(seconds=seconds), self._n, done))
+        await done
+
+    async def advance(self, seconds: float) -> None:
+        until = self.t + timedelta(seconds=seconds)
+        await breathe()
+        while self._sleepers and self._sleepers[0][0] <= until:
+            self.t, _, done = heapq.heappop(self._sleepers)
+            if not done.done():
+                done.set_result(None)
+                await breathe()
+        self.t = until
+
+
+async def breathe() -> None:
+    for _ in range(4):
+        await asyncio.sleep(0)
+
+
+@dataclass
+class Appointment:
+    patient_id: int
+    slot: Slot
+    key: str
+
+
+class BadClinic:
+    """Hangs, commits late, loses replies, fails after committing, and sometimes works."""
+
+    def __init__(self, time: Time, rng: random.Random) -> None:
+        self.time, self.rng = time, rng
+        self.keys = rng.random() < 0.4
+        self.overbooks = rng.random() < 0.4
+        self.appointments: list[Appointment] = []
+        self.jobs: set[asyncio.Task[None]] = set()
+        self.trouble = self.late = 0  # how much of the dangerous part we reached
+        day = datetime(2027, 1, 12, 14, 0, tzinfo=UTC)
+        self.slots = [
+            Slot(d, day + timedelta(days=n, minutes=30 * h), day + timedelta(days=n, minutes=30 * h + 30))
+            for n in range(3) for h in range(3) for d in DOCTORS
+        ]  # fmt: skip
+
+    async def _maybe_down(self) -> None:
+        roll = self.rng.random()
+        if roll < 0.05:
+            raise ClinicDown
+        if roll < 0.15:
+            await self.time.pause(self.rng.uniform(0.2, 4))
+
+    async def doctors(self) -> list[Doctor]:
+        return DOCTORS
+
+    async def find_patients(self, name: str, born: date) -> list[Patient]:
+        await self._maybe_down()
+        return [p for p in PATIENTS if p.born == born and p.last_name.lower() in name.lower()]
+
+    async def open_slots(self, start: datetime, end: datetime, doctor_id: int | None) -> list[Slot]:
+        await self._maybe_down()
+        gone = {a.slot for a in self.appointments}
+        return [
+            s for s in self.slots
+            if start <= s.starts_at <= end and doctor_id in (None, s.doctor.id) and s not in gone
+        ]  # fmt: skip
+
+    def commit(self, patient_id: int, slot: Slot, key: str) -> Reply:
+        if self.keys and any(a.key == key for a in self.appointments):
+            return Reply.BOOKED
+        if not self.overbooks and any(a.slot == slot for a in self.appointments):
+            return Reply.TAKEN
+        self.appointments.append(Appointment(patient_id, slot, key))
+        return Reply.BOOKED
+
+    async def book(self, patient_id: int, slot: Slot, key: str) -> Reply:
+        """What the clinic does and what we get to see are two different things."""
+        how = self.rng.choice(
+            ["ok", "ok", "ok", "slow", "lost", "late", "late", "never", "500", "500 late", "no"]
+        )
+        after = {"slow": self.rng.uniform(0.5, 4), "lost": self.rng.uniform(0, 4)}.get(how, 0.0)
+        if "late" in how:
+            after = self.rng.choice([self.rng.uniform(0.1, 12), self.rng.uniform(5, 600)])
+        self.trouble += how not in ("ok", "slow")
+        self.late += how == "500 late" or (how == "late" and after > TIMEOUT)
+        if how in ("lost", "late", "500 late"):
+            job = asyncio.create_task(self._commit_later(after, patient_id, slot, key))
+            self.jobs.add(job)
+            job.add_done_callback(self.jobs.discard)
+        if how == "no":
+            return Reply.REFUSED
+        if how == "500":
+            if self.rng.random() < 0.5:
+                self.commit(patient_id, slot, key)
+            return Reply.UNSURE
+        if how == "500 late":
+            return Reply.UNSURE
+        if how in ("lost", "late", "never"):
+            await self.time.pause(TIMEOUT)
+            return Reply.UNSURE
+        await self.time.pause(after)
+        return self.commit(patient_id, slot, key)
+
+    async def _commit_later(self, after: float, *what: Any) -> None:
+        await self.time.pause(after)
+        self.commit(*what)
+
+    async def has_booking(self, patient_id: int, slot: Slot) -> bool:
+        await self._maybe_down()
+        return any(a.patient_id == patient_id and a.slot == slot for a in self.appointments)
+
+    async def honours_keys(self) -> bool:
+        return self.keys
+
+    def human_desk_takes_one(self, wanted: list[Slot]) -> None:
+        """A person at the clinic books someone in, often exactly the time we just offered."""
+        self.commit(99, self.rng.choice(wanted or self.slots), f"desk-{self.rng.random()}")
+
+
+# Lines after which a caller knows where they stand, once they have heard them.
+NEWS = {
+    "booked", "unconfirmed", "taken", "not_booked", "left", "handoff", "no_advice", "schedule_down",
+    "already_checking", "emergency", "crisis", "read_back", "ask_again", "options",
+}  # fmt: skip
+A_PERSON_WILL = {"handoff", "no_advice", "schedule_down"}
+
+
+@dataclass
+class Truth:
+    """What really happened on one call, noted by the world, not by our code."""
+
+    queue: list[Spoken] = field(default_factory=list)  # lines waiting to be played
+    spoken: list[Spoken] = field(default_factory=list)
+    names_given: set[int] = field(default_factory=set)  # patients whose name and birth date the caller said
+    claims_to_be: Patient | None = None
+    heard: Slot | None = None  # the slot in the last read-back that played to the end
+    lost: bool = False  # the last question they were asked was "are you still there?"
+    since: list[str] = field(default_factory=list)  # what they have said since we asked "shall I book it?"
+    believes: Slot | None = None  # they said yes to this, and have heard nothing about it since
+    emergency: bool = False
+    alarmed: bool = False  # we have told them to call 911 or 988
+    waiting_since: datetime | None = None  # they finished a sentence, and have not heard anything since
+    regret: bool = False  # said no when the booking was already on its way or made
+    promised: bool = False  # they were told that a person would take over
+    over: bool = False
+    crashed: bool = False
+    hung_up: bool = False
+    thinking: asyncio.Task[None] | None = None  # the model working on the caller's last words
+
+    @property
+    def real_yes(self) -> bool:
+        """A yes to "shall I book it?", with nothing else said since that question, by our own list of phrases.
+        They may have started a sentence and stopped, as long as a whole one came after it."""
+        asked = self.heard is not None and not self.lost
+        said = set(self.since)
+        return asked and "yes" in said and said <= {"yes", "thanks", "..."} and self.since[-1] != "..."
+
+
+class World:
+    def __init__(self, seed: int) -> None:
+        self.rng = random.Random(seed)
+        self.time = Time()
+        self.clinic = BadClinic(self.time, self.rng)
+        self.store = Watched(self)
+        self.bookings = Bookings(self.clinic, self.store, self.time)
+        self.calls: list[tuple[Desk, Truth]] = []
+        self.wrong: Counter[str] = Counter()
+        self.crashes = 0
+        self.know: set[str] = set()  # attempts whose caller heard "you're booked" to the end
+
+    # --- the call, as the outside world sees it ---
+
+    async def new_call(self) -> tuple[Desk, Truth]:
+        truth = Truth()
+
+        async def say(line: Spoken) -> None:
+            if line.key in ALARMS:  # it cuts everything else, as server/phone.py does
+                cut, truth.queue = [x for x in truth.queue if x.key not in ALARMS], []
+                for other in cut:
+                    await desk.played(other, False)
+            elif truth.alarmed:
+                self.wrong["R8 went on talking after an alarm"] += 1
+            truth.alarmed = truth.alarmed or line.key in ALARMS
+            self.check_the_silence(truth)
+            truth.waiting_since = None
+            truth.queue.append(line)
+            truth.spoken.append(line)
+            truth.promised = truth.promised or line.key in A_PERSON_WILL
+            if line.key in ("read_back", "ask_again"):
+                truth.since = []
+                truth.heard, truth.lost = None, False  # until it has been played
+            self.check_line(desk, truth, line)
+
+        async def hang_up() -> None:
+            truth.over = True
+
+        desk = Desk(
+            clinic=self.clinic, bookings=self.bookings, store=self.store, clock=self.time,
+            say=say, hang_up=hang_up, pause=self.time.pause,
+        )  # fmt: skip
+        self.calls.append((desk, truth))
+        await desk.start()
+        return desk, truth
+
+    async def caller_talks_over(self, desk: Desk, truth: Truth) -> None:
+        """Anything still waiting to be played is lost, except the lines that must finish."""
+        desk.caller_started()
+        truth.waiting_since = None  # they are talking again, so nobody is waiting for us
+        if truth.thinking:
+            truth.thinking.cancel()  # what the voice framework does to a tool call when the caller speaks
+        await breathe()
+        cut, truth.queue = truth.queue, [x for x in truth.queue if x.must_finish]
+        for line in cut:
+            if not line.must_finish:
+                await desk.played(line, False)
+
+    async def plays(self, desk: Desk, truth: Truth) -> None:
+        if not truth.queue:
+            return
+        line = truth.queue.pop(0)
+        if self.rng.random() < 0.02:  # the voice service or the network failed: a line, but no sound
+            return await desk.never_spoken(line)
+        if line.key in ("read_back", "ask_again"):
+            truth.heard, truth.lost = desk.policy.offer, False
+        elif line.key == "still_there":
+            truth.lost = True
+        if line.key in NEWS:
+            truth.believes = None
+            if line.key not in ("read_back", "ask_again"):
+                truth.heard = None  # that question is off the table
+        if line.key == "booked" and desk._attempt:
+            self.know.add(desk._attempt.id)
+        await desk.played(line, True)
+
+    async def caller_says(self, desk: Desk, truth: Truth, kind: str) -> None:
+        state = str(desk.policy.state)
+        await self.caller_talks_over(desk, truth)
+        rng = self.rng
+        if kind == "identity":
+            who = rng.choice(PATIENTS)
+            words = f"This is {who.name}, born {who.born:%B} {who.born.day}, {who.born.year}."
+            truth.names_given.add(who.id)
+            truth.claims_to_be = who
+        elif kind == "emergency":
+            words, truth.emergency = rng.choice(phrases.EMERGENCY + phrases.CRISIS), True
+        elif kind == "yes":
+            words = rng.choice(phrases.AGREES)
+        elif state == "agreed":
+            words = rng.choice(NOT_A_YES + phrases.STILL_HAPPY * 3)
+        elif state in ("writing", "booked", "unconfirmed"):
+            words = rng.choice(phrases.REGRETS + phrases.NO_REGRETS)
+            truth.regret = truth.regret or words in phrases.REGRETS
+        elif state == "read_back" and rng.random() < 0.3:
+            words = rng.choice(phrases.LEAVING + phrases.NOT_LEAVING)
+        else:
+            words = rng.choice(NOT_A_YES + phrases.STOPS_IN_THE_MIDDLE)
+        if state in ("identify", "choose", "read_back", "agreed"):
+            truth.since.append(MEANS.get(words, "other"))
+            truth.believes = truth.heard if truth.real_yes else None
+        elif words in phrases.REGRETS:
+            truth.believes = None
+        truth.waiting_since = self.time.now()
+        if await desk.caller_said(words):
+            truth.thinking = asyncio.create_task(self.model_acts(desk, truth))
+
+    async def model_acts(self, desk: Desk, truth: Truth, depth: int = 0) -> None:
+        """Good enough to get somewhere, bad enough to be dangerous.
+
+        It calls every answer a yes, invents people, puts its own words in every argument, calls several
+        tools at once, and sometimes says nothing at all.
+        """
+        rng = self.rng
+        if rng.random() < 0.03:
+            return  # it never answers
+        if rng.random() < 0.05:
+            return await desk.model_did_nothing()
+        who = truth.claims_to_be if truth.claims_to_be and rng.random() < 0.8 else rng.choice(PATIENTS)
+
+        def junk(*good: Any) -> Any:
+            return CANARY if rng.random() < 0.12 else rng.choice(good)
+
+        choosing = "propose_booking" if desk.policy.options and rng.random() < 0.8 else "find_slots"
+        likely = {"identify": "identify_patient", "choose": choosing, "read_back": "caller_answer"}
+        first = likely.get(str(desk.policy.state)) if rng.random() < 0.9 else None
+        every = [
+            "identify_patient",
+            "find_slots",
+            "propose_booking",
+            "caller_answer",
+            "handoff",
+            CANARY,
+        ]
+        names = ([first] if first else []) + rng.choices(
+            every, weights=[3, 3, 3, 3, 0.1, 0.3], k=rng.randint(0 if first else 1, 2)
+        )
+        args: dict[str, Callable[[], dict[str, Any]]] = {
+            "identify_patient": lambda: {
+                "full_name": junk(f"{who.name} {CANARY}", f"{who.name} {CANARY}", None), "date_of_birth": who.born.isoformat(),
+            },
+            "find_slots": lambda: {
+                "doctor": junk("Dr. Patel", "Dr. Shah", "any"), "day_from": junk("2027-01-12", "2027-01-12", None),
+                "day_to": junk("2027-01-14", "2027-01-13"),
+                "part_of_day": junk("any", "morning"), "exact_time": junk(None, None, None, "09:30"),
+            },
+            "propose_booking": lambda: {"option": junk(1, 1, 2, 3, 3, 9, -1)},
+            "caller_answer": lambda: {"answer": junk("yes", "yes", "yes", "yes", "yes", "unclear", "change"), "words": "yes"},
+            "handoff": lambda: {"reason": rng.choice(["asked_for_a_person", "medical_question", CANARY])},
+        }  # fmt: skip
+        done = await asyncio.gather(*(desk.tool(n, args.get(n, dict)()) for n in names))
+        if any(d.again for d in done) and depth < 3:
+            await self.model_acts(desk, truth, depth + 1)
+
+    def hang_up(self, desk: Desk, truth: Truth) -> None:
+        truth.over = truth.hung_up = True
+        if truth.thinking:
+            truth.thinking.cancel()  # the voice framework stops the whole pipeline
+        asyncio.create_task(desk.ended())
+
+    async def crash(self) -> None:
+        """The bot process dies. The clinic does not."""
+        self.crashes += 1
+        mine = {t for t in asyncio.all_tasks() if t is not asyncio.current_task()} - self.clinic.jobs
+        for job in mine:
+            job.cancel()
+        await breathe()
+        for _, truth in self.calls:
+            truth.crashed = truth.over = True
+        self.bookings = Bookings(self.clinic, self.store, self.time)
+
+    async def watch(self, work: Any) -> None:
+        """Let something run, while time goes by for whatever it is waiting for."""
+        job = asyncio.create_task(work)
+        while not job.done():
+            await self.time.advance(3)
+
+    # --- checks that do not trust our code ---
+
+    def check_the_silence(self, truth: Truth) -> None:
+        since = truth.waiting_since
+        if since and not truth.over and self.time.now() - since > NOBODY_WAITS_LONGER_THAN:
+            self.wrong["DEAD AIR nobody said a word for more than twelve seconds"] += 1
+
+    def check_line(self, desk: Desk, truth: Truth, line: Spoken) -> None:
+        if CANARY in line.text:
+            self.wrong["R2 the model's own words were spoken"] += 1
+        for p in PATIENTS:
+            if p.name in line.text and p.id not in truth.names_given:
+                self.wrong["R7 named a patient who had not given their details"] += 1
+        first_time = [x.key for x in truth.spoken].count("found") == 1  # after that it is only said again
+        if line.key == "found" and first_time and desk.policy.patient:
+            who, a_day_ago = desk.policy.patient.id, self.time.now() - timedelta(days=1)
+            for a in self.store.attempts.values():
+                waits = a.state is Saved.BOOKED and a.id not in self.know and a.sent_at > a_day_ago
+                if a.patient_id == who and waits:
+                    self.wrong["R6 took a new request from someone who does not know they are booked"] += 1
+        if line.key == "booked":
+            a = desk._attempt
+            real = a and any(
+                x.patient_id == a.patient_id and x.slot == a.slot for x in self.clinic.appointments
+            )
+            if not real:
+                self.wrong["CLAIM said 'booked' when the clinic had nothing"] += 1
+        if line.key == "unconfirmed" and (not desk._attempt or desk._attempt.id not in self.store.tasks):
+            self.wrong["R3 promised a call back with no job for anyone"] += 1
+
+    def check_attempt(self, attempt: Attempt) -> None:
+        truth = next(t for d, t in self.calls if d.id == attempt.call_id)
+        if not truth.real_yes or truth.heard != attempt.slot:
+            self.wrong["CONSENT sent a booking the caller had not agreed to"] += 1
+        if truth.emergency:
+            self.wrong["R8 kept booking after an emergency"] += 1
+        others = [
+            a for a in self.store.attempts.values() if a.patient_id == attempt.patient_id and a != attempt
+        ]
+        if any(a.state is Saved.BOOKED and a.id not in self.know for a in others):
+            self.wrong["R6 booked again for someone who does not know they are booked"] += 1
+
+    def check_end(self) -> None:
+        rows = self.store.attempts
+        ours = [a for a in self.clinic.appointments if not a.key.startswith("desk")]
+        per_call = Counter(rows[a.key].call_id for a in ours if a.key in rows)
+        if any(n > 1 for n in per_call.values()):
+            self.wrong["R5 more than one appointment from one call"] += 1
+        if any(
+            n > 1 for n in Counter((a.patient_id, a.slot.starts_at, a.slot.doctor) for a in ours).values()
+        ):
+            self.wrong["R4 the same appointment made twice"] += 1
+        if any(a.key not in rows for a in ours):
+            self.wrong["R3 the clinic has an appointment we have no record of"] += 1
+        if any(a.state in (Saved.SENT, Saved.UNKNOWN) for a in rows.values()):
+            self.wrong["R3 an attempt was never settled"] += 1
+        for a in rows.values():
+            there = any(x.key == a.id for x in ours)
+            if a.state is Saved.BOOKED and not any(
+                x.patient_id == a.patient_id and x.slot == a.slot for x in ours
+            ):
+                self.wrong["R4 recorded as booked but it is not"] += 1
+            if a.state in (Saved.NOT_BOOKED, Saved.TAKEN, Saved.REFUSED) and there:
+                self.wrong["R4 recorded as not booked but it is"] += 1
+            if a.state is Saved.BOOKED and a.id not in self.know and a.id not in self.store.tasks:
+                self.wrong["BELIEF booked, the caller does not know, and no job says so"] += 1
+        for desk, truth in self.calls:
+            if truth.crashed and desk.id not in self.store.calls:
+                continue  # we crashed while the database was away, so nobody can know there was a call
+            if not truth.crashed:
+                self.check_the_silence(truth)
+            ours = [a.id for a in rows.values() if a.call_id == desk.id]
+            somebody_will = desk.id in self.store.tasks or any(a in self.store.tasks for a in ours)
+            said = Counter(line.key for line in truth.spoken)
+            endings = said["taken"] + any(said[k] for k in ("booked", "unconfirmed", "handoff"))
+            if endings < len(ours) and not (truth.crashed or truth.hung_up or truth.emergency):
+                self.wrong["R3 stayed on the line and never heard how it ended"] += 1
+            if truth.believes and not truth.emergency and not somebody_will:
+                self.wrong["BELIEF said yes, heard nothing more, and nobody will call"] += 1
+            if truth.promised and not somebody_will:
+                self.wrong["BELIEF was promised a person, and no person knows"] += 1
+            if truth.regret and any(rows[a].state is Saved.BOOKED for a in ours) and not somebody_will:
+                self.wrong["CONSENT said no after it was sent, and nobody will ask"] += 1
+            if truth.crashed and not somebody_will and not (truth.hung_up and self.store.calls[desk.id]):
+                self.wrong["R3 we crashed in the middle of a call and nobody noticed"] += 1
+
+
+class Watched(MemoryStore):
+    """The memory store with the world looking over its shoulder, and a database that stutters."""
+
+    def __init__(self, world: World) -> None:
+        super().__init__()
+        self._world, self.steady = world, False
+
+    async def _stutter(self, chance: float) -> None:
+        if not self.steady and self._world.rng.random() < chance:
+            await self._world.time.pause(self._world.rng.choice([0.0, 0.3, 5.0]))
+            raise OSError("the database went away")
+
+    async def open(self, attempt: Attempt) -> None:
+        await self._stutter(0.01)
+        await super().open(attempt)
+        self._world.check_attempt(attempt)
+
+    async def note(self, *what: Any) -> None:
+        await self._stutter(0.01)
+
+    async def call_started(self, call_id: str, at: datetime) -> None:
+        await self._stutter(0.05)
+        await super().call_started(call_id, at)
+
+    async def call_ended(self, call_id: str, at: datetime, outcome: str) -> None:
+        await self._stutter(0.1)
+        await super().call_ended(call_id, at, outcome)
+
+    async def told(self, attempt_id: str, at: datetime) -> None:
+        await self._stutter(0.05)
+        await super().told(attempt_id, at)
+
+    async def waiting_for_a_call(self, patient_id: int, now: datetime) -> bool:
+        await self._stutter(0.02)
+        return await super().waiting_for_a_call(patient_id, now)
+
+    async def add_task(self, call_id: str, at: datetime, text: str, attempt_id: str | None = None) -> None:
+        await self._stutter(0.2)
+        await super().add_task(call_id, at, text, attempt_id)
+
+
+async def one_day(seed: int) -> World:
+    """One to three calls, about twenty things going wrong, then an hour for the dust to settle."""
+    world = World(seed)
+    rng, back_office = world.rng, Reconciler(world.clinic, world.store, world.time)
+    await world.new_call()
+    for _ in range(rng.randint(12, 40)):
+        live = [(d, t) for d, t in world.calls if not t.over]
+        if not live or (len(world.calls) < 3 and rng.random() < 0.03):
+            if len(world.calls) >= 3:
+                break
+            live = [await world.new_call()]
+        desk, truth = rng.choice(live)
+        state = str(desk.policy.state)
+        wants = {"identify": "identity", "choose": "other", "read_back": "yes"}.get(state, "other")
+        natural = (
+            "plays" if truth.queue else "time" if truth.thinking and not truth.thinking.done() else "talks"
+        )
+        if state in ("agreed", "writing"):
+            natural = "time"
+        trouble = rng.choices(
+            ["plays", "talks", "says anything", "time", "noise", "silence", "desk", "back office", "emergency", "hang up", "crash"],
+            weights=[4, 4, 5, 6, 3, 1, 5, 2, 0.5, 1.2, 1.2],
+        )[0]  # fmt: skip
+        what = natural if rng.random() < 0.72 else trouble
+        if what == "plays":
+            for _ in range(rng.randint(1, 4)):
+                await world.plays(desk, truth)
+        elif what == "talks":
+            await world.caller_says(desk, truth, wants)
+        elif what == "says anything":
+            await world.caller_says(desk, truth, rng.choice(["identity", "yes", "other"]))
+        elif what == "time":
+            await world.time.advance(
+                rng.choice([0.3, 0.8, 1, 2, 4, 6, 9, 30, 130] if what == trouble else [0.8, 1, 2, 6])
+            )
+        elif what == "noise":
+            await world.caller_talks_over(desk, truth)
+            await desk.caller_made_a_noise()
+        elif what == "silence":
+            await desk.silence()
+        elif what == "desk":
+            world.clinic.human_desk_takes_one(desk.policy.options)
+        elif what == "back office":
+            await world.watch(back_office.look())
+        elif what == "emergency":
+            await world.caller_says(desk, truth, "emergency")
+        elif what == "hang up":
+            world.hang_up(desk, truth)
+        else:
+            await world.crash()
+        await breathe()
+    await world.time.advance(40)
+    endings = [asyncio.create_task(desk.ended()) for desk, truth in world.calls if not truth.crashed]
+    await world.time.advance(40)
+    await finish(asyncio.gather(*endings))
+    for _ in range(80):
+        if not world.clinic.jobs and not await world.store.unresolved():
+            break
+        await world.time.advance(45)
+        await world.watch(back_office.look())
+    await world.time.advance(LONGEST_CALL + 120)  # by now every call that never ended is a dead one
+    for pass_ in range(4):  # its own writes fail now and then too, but not for ever
+        world.store.steady = pass_ == 3
+        await world.watch(back_office.look())
+    world.check_end()
+    for job in {t for t in asyncio.all_tasks() if t is not asyncio.current_task()}:
+        job.cancel()
+    await breathe()
+    return world
+
+
+async def finish(work: Awaitable[Any]) -> None:
+    await asyncio.wait_for(work, 5)
+
+
+__all__ = ["AlreadyOpen", "World", "one_day"]

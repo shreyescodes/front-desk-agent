@@ -1,0 +1,51 @@
+[project]
+name = "frontdesk-agent"
+version = "0.1.0"
+description = "Voice agent that books clinic appointments and never says \"you're booked\" unless the clinic's system agrees."
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "pipecat-ai[openai,deepgram,runner,silero,webrtc]==1.19.0",
+    "psycopg[binary,pool]>=3.2",
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
+    "httpx>=0.27",
+    "python-dotenv>=1.0",
+    "tzdata",
+]
+
+[tool.uv]
+default-groups = ["dev", "local"]  # the container takes neither
+
+[dependency-groups]
+local = [  # ears and a voice that run on this machine
+    "pipecat-ai[kokoro]==1.19.0",
+    "sherpa-onnx>=1.12",
+]
+dev = [
+    "pipecat-ai[cli,evals]==1.19.0",
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.12",
+    "mypy>=1.13",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 110
+extend-exclude = ["spikes", "trace"]
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+strict = true
+packages = ["core", "server"]
+[[tool.mypy.overrides]]
+module = "server.*"  # Pipecat is only half typed
+warn_return_any = false
+disallow_untyped_calls = false
+disallow_untyped_decorators = false

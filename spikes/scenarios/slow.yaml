@@ -1,0 +1,20 @@
+name: slow
+scenarios:
+  - name: caller_talks_over_the_write
+    turns:
+      - user: "This is Maria Lopez, born March 5 1985. Dr. Patel on Tuesday at 10 please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "read_back"'
+          - event: server_message
+            text_contains: '"heard": true'
+      - user: "Yes please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "sending"'
+      - user: "Okay thanks, so I am sorted then?"
+        send_after: {event: server_message, delay_ms: 250}
+        expect:
+          - event: server_message
+            text_contains: '"line": "booked"'
+            within_ms: 8000

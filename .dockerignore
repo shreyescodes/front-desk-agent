@@ -1,0 +1,16 @@
+# Only what the image needs. Above all not server/.env, which holds the keys.
+*
+!core
+!clinic
+!server
+!tools
+!evals/__init__.py
+!evals/stand_in.py
+!trace
+!pyproject.toml
+!uv.lock
+server/.env
+trace/node_modules
+trace/.next
+trace/out
+**/__pycache__

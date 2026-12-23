@@ -1,0 +1,429 @@
+/* A three-part form on a clinic's counter. White is the caller's copy, yellow is the clinic's, pink is the
+   front desk's, as on the real thing. The colours mean the same everywhere on the page. All of it is
+   printed in one blue ink. Red is for the one thing that must never happen. */
+
+:root {
+  --counter: #c8dbd1;
+  --ink: #1c2e78;
+  --faint: #51609f;
+  --rule: #b9c5e8;
+  --white: #ffffff;
+  --yellow: #fcf0a9;
+  --pink: #f8d3dc;
+  --red: #b5121b;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  background: var(--counter);
+  color: var(--ink);
+  font: 1rem/1.5 "Libre Franklin Variable", "Franklin Gothic Medium", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.desk {
+  display: grid;
+  grid-template-columns: 16.5rem minmax(0, 1fr);
+  gap: 3.5rem;
+  max-width: 84rem;
+  margin: 0 auto;
+  padding: 2.5rem 2.5rem 5rem;
+}
+
+main {
+  grid-column: 2;
+}
+
+aside {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+h1 {
+  max-width: 26em;
+  min-height: 2.4em;
+  font-size: clamp(1.6rem, 1.1rem + 1.7vw, 2.4rem);
+  font-weight: 750;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+h1.lie {
+  color: var(--red);
+}
+
+h1 + p {
+  margin-top: 0.75rem;
+}
+
+h2,
+legend {
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.note {
+  color: var(--faint);
+  font-size: 0.875rem;
+}
+
+a {
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 3px solid var(--ink);
+  outline-offset: 2px;
+}
+
+/* --- the three copies, still joined at the perforations --- */
+
+.copies {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 2rem 0 3rem;
+}
+
+.copies section {
+  padding: 1.25rem 1.5rem 1.75rem;
+}
+
+.copies section + section {
+  border-left: 2px dashed var(--counter);
+}
+
+.copies h2 {
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 2px solid currentColor;
+}
+
+.copies p {
+  font-size: 1.125rem;
+  font-weight: 550;
+  line-height: 1.4;
+}
+
+.copies p.note {
+  margin-top: 0.6rem;
+  color: inherit;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.copies .caller {
+  background: var(--white);
+}
+
+.copies .clinic {
+  background: var(--yellow);
+}
+
+.copies .staff {
+  background: var(--pink);
+}
+
+.staff div + div {
+  margin-top: 1.5rem;
+}
+
+.staff button {
+  margin-top: 0.9rem;
+  padding: 0.35rem 0.8rem;
+  border: 2px solid var(--ink);
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.staff button:hover {
+  background: var(--ink);
+  color: var(--white);
+}
+
+.copies [data-changed="true"] {
+  animation: filled-in 1.4s ease-out;
+}
+
+@keyframes filled-in {
+  from {
+    background: var(--ink);
+    color: var(--white);
+  }
+}
+
+/* --- the call, on ruled paper --- */
+
+.call {
+  margin-top: 0.75rem;
+  padding: 0;
+  background: linear-gradient(to right, transparent 5.4rem, #e58f9b 5.4rem, #e58f9b calc(5.4rem + 2px), transparent 0) var(--white);
+  list-style: none;
+}
+
+.call li {
+  display: grid;
+  grid-template-columns: 5.4rem 4.5rem minmax(0, 1fr);
+  padding: 0.7rem 1.5rem 0.7rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.call time {
+  padding-right: 1rem;
+  color: var(--faint);
+  text-align: right;
+}
+
+.call .who {
+  padding-left: 1rem;
+  color: var(--faint);
+}
+
+.call li > div {
+  max-width: 44rem;
+  padding-left: 1rem;
+}
+
+.call .words {
+  font-weight: 700;
+}
+
+.call .clinic {
+  background: linear-gradient(to right, transparent calc(5.4rem + 2px), var(--yellow) 0);
+}
+
+.call .clinic > div {
+  max-width: none;
+}
+
+.wait {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.wait .bar {
+  flex: none;
+  min-width: 3px;
+  max-width: 60%;
+  height: 0.75rem;
+  background: var(--ink);
+  transition: width 1s linear;
+}
+
+.end {
+  margin-top: 1rem;
+  overflow-wrap: anywhere;
+}
+
+/* --- the side --- */
+
+.phone {
+  margin-bottom: 2.5rem;
+}
+
+.phone button {
+  width: 100%;
+  padding: 0.8rem 1rem;
+  border: 0;
+  background: var(--ink);
+  color: var(--white);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.phone button:hover {
+  background: #14225c;
+}
+
+.phone button:disabled {
+  background: var(--faint);
+  cursor: default;
+}
+
+.phone p {
+  margin-top: 0.75rem;
+}
+
+.phone .note {
+  color: inherit;
+}
+
+.phone [role="alert"] {
+  padding: 0.6rem 0.8rem;
+  background: var(--white);
+}
+
+.phone .plain {
+  width: auto;
+  margin-top: 0.75rem;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 0.875rem;
+  text-decoration: underline;
+}
+
+.phone .plain:hover {
+  background: none;
+  text-decoration-thickness: 2px;
+}
+
+.week {
+  margin-top: 2.5rem;
+}
+
+.week p {
+  margin-top: 0.5rem;
+}
+
+.show {
+  display: flex;
+  gap: 0.6rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
+.show input {
+  width: 1.05rem;
+  height: 1.05rem;
+  accent-color: var(--ink);
+}
+
+fieldset {
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  padding: 0 0 0.5rem;
+}
+
+fieldset label {
+  display: grid;
+  grid-template-columns: 1.6rem 1fr;
+  align-items: start;
+  padding: 0.3rem 0;
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+input[type="radio"] {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0.1rem 0 0;
+  accent-color: var(--ink);
+}
+
+nav {
+  margin-top: 2.5rem;
+}
+
+nav ul {
+  max-height: 28rem;
+  margin-top: 0.5rem;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+nav button {
+  display: grid;
+  grid-template-columns: 5.2rem 1fr;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 0;
+  border-bottom: 1px solid rgb(28 46 120 / 0.2);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+nav button:hover {
+  background: rgb(255 255 255 / 0.4);
+}
+
+nav button[aria-current="true"] {
+  background: var(--white);
+  font-weight: 700;
+}
+
+@media (max-width: 62rem) {
+  .desk {
+    display: flex;
+    flex-direction: column;
+    gap: 2.5rem;
+    padding: 1.5rem 1rem 3rem;
+  }
+
+  /* On a phone the call button comes first, then the call, then the rest. */
+  aside {
+    display: contents;
+  }
+
+  .phone {
+    order: -1;
+    margin: 0;
+  }
+
+  nav,
+  .week {
+    margin-top: 0;
+  }
+
+  .copies {
+    grid-template-columns: 1fr;
+  }
+
+  .copies section + section {
+    border-top: 2px dashed var(--counter);
+    border-left: 0;
+  }
+
+  .call {
+    background: var(--white);
+  }
+
+  .call .clinic {
+    background: var(--yellow);
+  }
+
+  .call li {
+    grid-template-columns: 1fr auto;
+    padding: 0.7rem 1rem;
+  }
+
+  .call time {
+    order: 2;
+    padding: 0;
+  }
+
+  .call .who {
+    padding: 0;
+  }
+
+  .call li > div {
+    grid-column: 1 / -1;
+    order: 3;
+    padding: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  .copies [data-changed="true"] {
+    animation: none;
+    transition: none;
+  }
+}

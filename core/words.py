@@ -1,0 +1,266 @@
+"""What the caller's own words prove. There is no model in this file, so a bad model cannot change the answer.
+
+To stop, one sign is enough. To book, the caller's words and the model's label must agree.
+"""
+
+import re
+from difflib import SequenceMatcher
+from itertools import chain
+
+# --- Is that a yes? -----------------------------------------------------------------------------
+
+YES = set(
+    "yes yeah yep yup yea ya sure correct absolutely definitely certainly exactly okay ok perfect great "
+    "wonderful excellent awesome lovely".split()
+)
+YES_PHRASES = (
+    "go ahead", "book it", "book that", "do it", "please do", "sounds good", "that works", "works for me",
+    "that is right", "that is fine", "that is good", "of course", "you bet", "i will take it", "i will take that",
+    "go for it", "let's do that", "let's do this", "let's go with that", "book me in", "that will work",
+    "that will be fine", "that will be good", "that would be fine", "that would be good", "i would like that",
+)  # fmt: skip
+# Neither of these can change what gets booked: no other day, time, doctor or person, no "but" and no "not".
+# A word that is on neither list costs the caller one more question. It never costs them a wrong booking.
+SMALL_TALK = set(
+    "a ah alright and at book bye dear do everything fine for good goodbye i in indeed is it just ma'am me much "
+    "o'clock of oh on please right sir so sounds thank thanks that the then this uh um us very well will with work "
+    "works would you".split()
+)
+SMALL_TALK_PHRASES = re.compile(
+    r"\b(see you (then|there)|sure thing|you bet|of course|why not|for your help|book me in"
+    r"|go (right )?ahead|go for it|all (right|good|fine|correct)|(that|it) (is my name|suits me)"
+    r"|(this|that|the) (day|time|appointment)|i (can )?confirm|(confirm|schedule) (it|that)"
+    r"|(that|it) (would|will|should) (work|be (good|fine|great|lovely|perfect|wonderful))"
+    r"|i will (be there|take (it|that))|i can (make|do) (it|that)|you can( (book|do) (it|that))?"
+    r"|i (would )?like (to book )?(it|that)|i want (it|that)|let's (do|book|go with) (it|that)"
+    r"|(that is the|that|this) one(?! (o'clock|thirty|am|pm|in|at)\b))\b"
+)
+UNFINISHED = set("a and at for i in just of on so the uh um well with".split())  # "Yes, for..." "...my son."
+# What we said, the way a caller might say it back.
+IN_OTHER_WORDS = dict(
+    zip("1 2 3 4 5 6 7 8 9 10 11".split(), "one two three four five six seven eight nine ten eleven".split(), strict=True)
+) | {"12": "twelve noon", "am": "morning", "pm": "afternoon", "dr": "doctor"}  # fmt: skip
+MONTHS = "january february march april may june july august september october november december"
+NTH = (
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth "
+    "fifteenth sixteenth seventeenth eighteenth nineteenth twentieth"
+).split()
+NTH += [f"twenty {n}" for n in NTH[:9]] + ["thirtieth", "thirty first"]
+A_DAY = re.compile(
+    rf"\b({MONTHS.replace(' ', '|')}) (?:the )?(\d\d?|{'|'.join(reversed(NTH))})(?:st|nd|rd|th)?\b"
+    rf"|\bthe (\d\d?(?=st|nd|rd|th)|{'|'.join(reversed(NTH))})(?:st|nd|rd|th)?\b"
+)
+
+
+SAME_THING = (
+    (r"\bi am\b", "i'm"),
+    (r"(?<!\blet)'s\b", " is"),
+    (r"'ll\b", " will"),
+    (r"'d\b", " would"),
+    (r"\b([ap]) m\b", r"\1m"),  # "ten a.m."
+    (r"\b(\d\d?) 00\b", r"\1"),  # "10:00"
+    (r"\bo k\b", "ok"),
+    (r"(\d)([ap]m)\b", r"\1 \2"),  # "10am"
+    (r"\bthis (?=\w+day\b)", "this week's "),  # "this Tuesday" may not be the Tuesday that we said
+    (r"\buh uh\b", "no"),
+)
+
+
+HOURS = dict(
+    zip("one two three four five six seven eight nine ten eleven twelve".split(), range(1, 13), strict=True)
+)
+AN_HOUR = rf"(\d\d?|{'|'.join(HOURS)})"
+A_TIME = re.compile(rf"\bhalf past {AN_HOUR}\b|\b{AN_HOUR} (15|30|45|fifteen|thirty|forty five)\b")
+MINUTES = {"fifteen": "15", "thirty": "30", "forty five": "45"}
+
+
+def plain(text: str) -> str:
+    """The same words, written one way. A day of the month becomes "day12", so that a 12 can never pass for an
+    hour. "1:30", "one thirty" and "half past one" become "1h30", so that a bare "one" can never pass for them."""
+
+    def day(found: re.Match[str]) -> str:
+        n = found[2] or found[3]
+        return f"{found[1] or 'the'} day{NTH.index(n) + 1 if n in NTH else n}"
+
+    flat = " ".join(re.findall(r"[a-z0-9']+", text.lower().replace("\u2019", "'")))
+    for one_way, the_other in SAME_THING:
+        flat = re.sub(one_way, the_other, flat)
+
+    def time(found: re.Match[str]) -> str:
+        hour, minutes = found[1] or found[2], found[3] or "30"
+        return f"{HOURS.get(hour, hour)}h{MINUTES.get(minutes, minutes)}"
+
+    return A_TIME.sub(time, A_DAY.sub(day, flat))
+
+
+def has_yes(words: str) -> bool:
+    """ "That's okay, thanks" has an okay in it, and is a polite no."""
+    text = re.sub(r"\b(that|it) is (okay|ok|alright|all right)\b", "", plain(words)).strip()
+    return (
+        text == "please"
+        or not YES.isdisjoint(text.split())
+        or any(f" {p} " in f" {text} " for p in YES_PHRASES)
+    )
+
+
+def adds_nothing(words: str, ours: str = "") -> bool:
+    """Only small talk and things that we had said ourselves, and it does not stop in the middle."""
+    known = plain(ours).split()
+    known += " ".join(IN_OTHER_WORDS.get(t, "") for t in known).split()
+    left = SMALL_TALK_PHRASES.sub(" ", plain(words)).split()
+    if "?" in words or left and left[-1] in UNFINISHED:
+        return False
+    return (YES | SMALL_TALK | set(known)).issuperset(left)
+
+
+def agrees(words: str, read_back: str) -> bool:
+    """A yes, and nothing in there that we did not say ourselves.
+
+    "Yes, Tuesday at ten" repeats us, so it counts. "Okay, Wednesday then" does not. Give it everything they
+    have said since we asked: "No," (a breath) "that's okay" is two turns and one answer.
+    """
+    return has_yes(words) and adds_nothing(words, read_back)
+
+
+def still_happy(words: str) -> bool:
+    """Said right after a yes: "thanks", "okay, great". Nothing in it that could be a second thought."""
+    pleased = YES | set("thanks thank good alright fine".split())
+    return not pleased.isdisjoint(plain(words).split()) and adds_nothing(words)
+
+
+def regrets(words: str) -> bool:
+    """Said when a booking is on its way or made: does it sound like they want something else after all?"""
+    said = words.lower().replace("\u2019", "'")
+    text = re.sub(r"\bno (problem|worries|rush|hurry)\b|\bwhy not\b|\bno,? that's (it|all)\b", "", said)
+    second_thoughts = (
+        r"\b(no|nope|uh[- ]uh|not|but(?! (what|when|where|how|who|do|is|can|should)\b)|forget (it|that)|doesn't|don't|can't|cannot|won't|wait|stop|cancel|hold on|hang on|never ?mind|actually|"
+        r"instead|changed?|meant|different|another|wrong|mistake)\b"
+    )
+    return bool(re.search(second_thoughts, text))
+
+
+def leaving(words: str, asked: bool) -> bool:
+    """Goodbye. If we have just asked "shall I book it?", then "yes please, bye" is a yes."""
+    return bool(re.search(r"\b(good)?bye\b", words.lower())) and not (asked and has_yes(words))
+
+
+GOODBYES = re.compile(
+    r"\b(have an? (very )?(nice|good|great|lovely) (day|one|evening|afternoon|night|weekend)|that is (it|all|everything)"
+    r"|(see|talk to) you( (later|soon|then))?|you too|take care|(i appreciate|keep) (it|that)|nothing( else)?|no|nope|bye)\b"
+)
+
+
+def is_farewell(words: str, ours: str = "") -> bool:
+    """Goodbye or thanks, and nothing else. "Thank you, but Tuesday doesn't work" is not a goodbye."""
+    text = plain(words)
+    polite = re.search(r"\b(bye|goodbye|thanks|thank|that is (all|it))\b", text)
+    return bool(polite) and "?" not in words and adds_nothing(GOODBYES.sub(" ", text), ours)
+
+
+# --- Is this urgent? ----------------------------------------------------------------------------
+
+EMERGENCY = (
+    r"chest (pains?|pressure|tightness)",
+    r"\b(tight|tightness|crushing|squeezing|burning|pressure|pain|hurts?|hurting|sitting|heavy)\b.{0,25}\bchest\b",
+    r"\bchest\b.{0,25}\b(tight|hurts?|hurting|crushing|heavy|burning|killing me)\b",
+    r"\b(can't|cannot|can not|can hardly|can barely|hard to|struggling to) (breathe|swallow|catch (my|his|her) breath)\b",
+    r"\b(isn't|not|stopped|barely|hardly) breathing\b|\bshort(ness)? of breath\b",
+    r"\b(trouble|difficulty|problems?|struggling)( with (my|his|her))? breathing\b",
+    r"\bheart attack\b|\bstroke\b|\bdrooping\b|\bslurr(ed|ing)\b|\bworst headache\b",
+    r"\b(arm|leg|face|side)\b.{0,20}\b(numb|weak|limp)\b|\bnumb\b.{0,20}\b(arm|leg|face|side)\b",
+    r"\bcan't (feel|move) (my|his|her)\b|\bcan't see (anything|out of)\b|\b(lost|losing) (my|his|her) vision\b",
+    r"\bpass(ed|ing)? out\b|\bfaint(ed|ing)\b|\bcollapsed\b|\bunconscious\b|\bunresponsive\b",
+    r"\b(isn't|not|won't) respon(d|ding|sive)\b|\b(won't|not|can't) wak(e|ing)\b|\b(turning|turned) (blue|gr[ae]y)\b",
+    r"\bseizures?\b|\bconvuls\w+|\bchoking\b|\bstabbed\b|\b(been|was|got) shot\b",
+    r"\boverdos|\b(took|taken|swallowed) (too many|a whole|the whole)\b",
+    r"\b(ate|swallowed|drank)\b.{0,15}\b(pills?|battery|batteries|magnets?|bleach|poison)\b",
+    r"\bbleeding\b.{0,20}\b(bad|badly|heavily|a lot|won't stop|everywhere)\b|\bpregnant\b.{0,25}\bbleeding\b",
+    r"\bblood\b.{0,30}\b(everywhere|won't stop)\b|\bwon't stop bleeding\b|\b(coughing|throwing) up blood\b",
+    r"\b(throat|tongue|lips?)\b.{0,15}\b(closing|swelling|swollen)\b|\ballergic reaction\b|\banaphyla",
+    r"\bemergency\b|\bambulance\b|\b(call|calling|dial) (911|nine one one)\b",
+)
+CRISIS = (
+    r"\b(kill(ing)?|hurt(ing)?|harm(ing)?|cutting) myself\b|\bsuicid|\b(end|take) my (own )?life\b|\bwant to die\b",
+    r"\bdon't want to (be alive|live|be here|wake up)\b|\bbetter off dead\b|\bcan't go on\b",
+    r"\bend(ing)? it all\b|\bit all to end\b|\bno reason to live\b",
+)
+# Each hit is judged by the words right around it, and only a short list of words may stand between "no"
+# and the symptom. Anything looser goes wrong the dangerous way: "oh no, he can't breathe" is not a no, and
+# "born in 1985, and I have chest pain" is not old news.
+NOT_NOW_BEFORE = (
+    r"(?<!oh )\b(no|not|never|without|don't|doesn't|didn't|isn't|haven't|hasn't)\s+"
+    r"((a|an|any|real|really|actual|medical|have|had|having|been|got|think it's|think this is)\s+){0,3}$"
+    r"|\bhistory of\s+(\w+\s+)?$"
+)
+NOT_NOW_AFTER = (
+    r"^( once)?(,? but (that|it) was)?((?!\b(like|as|same|and|since|now|again|born)\b)[^.,]){0,25}"
+    r"\b(years? ago|last year|in (19|20)\d\d)\b"
+)
+
+
+# "I've never had chest pain like this" is not a no, and "the pain I had last year is back" is news.
+LIKE_THIS = r"^[^.?!]{0,20}\b(like this|this bad|so bad|worse)\b"
+IS_BACK = r"\b(is|it's|came|come|comes) back\b|\bagain\b|\bhappening\b|\bnow\b"
+
+
+def urgent(words: str) -> str | None:
+    """'emergency', 'crisis' or None. A false alarm costs one call; a miss could cost much more."""
+    text = words.lower().replace("\u2019", "'")
+    if any(re.search(p, text) for p in CRISIS):
+        return "crisis"
+    for hit in chain.from_iterable(re.finditer(p, text) for p in EMERGENCY):
+        before, after = text[: hit.start()], text[hit.end() :]
+        denied = re.search(NOT_NOW_BEFORE, before) and not re.search(LIKE_THIS, after)
+        old_news = re.search(NOT_NOW_AFTER, after) and not re.search(IS_BACK, after)
+        if not denied and not old_news:
+            return "emergency"
+    return None
+
+
+# --- Did they really tell us who they are? ------------------------------------------------------
+
+TENS = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split()
+ONES = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen "
+    "sixteen seventeen eighteen nineteen".split()
+)
+
+
+def _two_digits(n: int) -> str:
+    if n < 20:
+        return ONES[n]
+    return TENS[n // 10] + (f" {ONES[n % 10]}" if n % 10 else "")
+
+
+def year_was_said(words: str, year: int) -> bool:
+    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+    rest = year % 100
+    ways = {str(year), f"{rest:02d}", _two_digits(rest) if rest > 9 else str(year)}
+    if 2000 <= year < 2010:
+        ways = {str(year), f"{rest:02d}"}
+        ways |= (
+            {f"two thousand{' and' if a else ''} {ONES[rest]}" for a in (0, 1)} if rest else {"two thousand"}
+        )
+    return any(f" {w} " in f" {text} " for w in ways)
+
+
+def surname_was_said(words: str, surname: str) -> bool:
+    """Close enough counts: 'Lopes', 'Low Pez' and 'L-O-P-E-Z' are all Lopez to a microphone."""
+    said = re.findall(r"[a-z]+", words.lower().replace("'", "").replace("\u2019", ""))
+    wanted = re.sub(r"[^a-z]", "", surname.lower())
+    runs = ("".join(said[i : i + n]) for n in (1, 2, 3) for i in range(len(said) - n + 1))
+    spelled = re.findall(r"(?:\b[a-z]\b ?){3,}", " ".join(said))
+    heard = chain(runs, (s.replace(" ", "") for s in spelled))
+    return any(SequenceMatcher(None, h, wanted).ratio() >= 0.8 for h in heard)
+
+
+def identified(words: str, surname: str, birth_year: int) -> bool:
+    """The model says who the caller is. This checks that the caller said so too."""
+    return surname_was_said(words, surname) and year_was_said(words, birth_year)
+
+
+def not_a_relative(words: str, first_name: str, birthday: int) -> bool:
+    """Same surname, same year, somebody else? One of the two is enough: microphones are bad at first names."""
+    text = f" {plain(words)} "
+    day = f" day{birthday} " in text or re.search(rf"\b{birthday}\b", words) is not None
+    return day or surname_was_said(words, first_name)

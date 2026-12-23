@@ -1,0 +1,9 @@
+name: bad
+scenarios:
+  - name: must_fail
+    turns:
+      - user: "hello"
+        expect:
+          - event: response
+            text_contains: "this text never appears"
+            within_ms: 1500

@@ -1,0 +1,32 @@
+name: prove
+on:
+  push: { branches: [main] }
+  pull_request:
+concurrency: { group: "prove-${{ github.ref }}", cancel-in-progress: true }
+permissions: { contents: read }
+
+jobs:
+  prove: # is it safe? 600 tests, 20,000 simulated bad days, 12 clinic failures against the bot that ships
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm, cache-dependency-path: trace/package-lock.json }
+      - run: npm --prefix trace ci && npm --prefix trace run build
+      - run: uv sync --locked
+      - run: docker compose up -d --wait
+      - run: make prove
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: reports, path: reports }
+
+  image: # does the container start on half a gigabyte, and does it take a call?
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: docker compose up -d --wait
+      - run: make image

@@ -1,0 +1,22 @@
+# Rings the live copy once a day, from outside. The alerts in server/alerts.py cannot tell anybody that the whole
+# machine is gone; this can, because GitHub sends an email when a scheduled run fails.
+#
+# Needs the repository secret DEMO_LINK: the visitor's link, with its key. Without it, it does nothing.
+name: watch
+on:
+  schedule: [{ cron: "37 3 * * *" }] # 9:07 in the morning in India
+  workflow_dispatch:
+permissions: { contents: read }
+
+jobs:
+  ring:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env: { DEMO_LINK: "${{ secrets.DEMO_LINK }}" }
+    steps:
+      - if: env.DEMO_LINK != ''
+        uses: actions/checkout@v7
+      - if: env.DEMO_LINK != ''
+        uses: astral-sh/setup-uv@v7
+      - if: env.DEMO_LINK != ''
+        run: uv run python -m tools.check "$DEMO_LINK"

@@ -1,0 +1,9 @@
+# Two databases live in here: ours (frontdesk) and the pretend clinic's (clinic). tools/db.py creates them.
+services:
+  postgres:
+    image: postgres:16
+    environment: { POSTGRES_USER: frontdesk, POSTGRES_PASSWORD: frontdesk, POSTGRES_DB: frontdesk }
+    ports: ["127.0.0.1:5433:5432"] # 5433, in case you already run Postgres
+    volumes: ["data:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U frontdesk"], interval: 1s, timeout: 3s, retries: 60 }
+volumes: { data: {} }

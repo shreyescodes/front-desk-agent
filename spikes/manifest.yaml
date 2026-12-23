@@ -1,0 +1,6 @@
+scenarios_dir: scenarios
+runs_dir: /tmp/frontdesk-evalruns
+concurrency: 1
+suite:
+  - bot: bot.py
+    scenarios: [bad]

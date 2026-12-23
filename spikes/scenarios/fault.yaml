@@ -1,0 +1,17 @@
+name: fault
+scenarios:
+  - name: clinic_system_hangs_then_commits_late
+    turns:
+      - user: "This is Maria Lopez, born March 5 1985. Dr. Patel on Tuesday at 10 please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "read_back"'
+          - event: server_message
+            text_contains: '"heard": true'
+      - user: "Yes please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "sending"'
+          - event: server_message
+            text_contains: '"line": "unconfirmed"'
+            within_ms: 8000

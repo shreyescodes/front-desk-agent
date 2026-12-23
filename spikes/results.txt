@@ -1,0 +1,80 @@
+== 1. slot race
+1. 50 parallel callers x20 rounds, max active rows for the slot: 1 {'exclusion:no_provider_overlap': 980, 'row': 20}
+2. adjacent: row row  rebook after cancel: row
+3. same key x50 with ON CONFLICT (idempotency_key): {'row': 1, 'no_row': 49} rows: 1
+4. slot already taken by someone else -> bare ON CONFLICT DO NOTHING: no_row | targeted: exclusion:no_provider_overlap
+5. same patient, other doctor, same time: exclusion:no_patient_overlap
+
+== 2. clinic system commits after our timeout (about 100 s)
+rule clinic system                retry           cases  two bookings  false confirm  handed off
+v1   honours keys                 instant            35             0              0           0
+v1   honours keys                 after a turn       35             0              0           0
+v1   no keys, blocks overlaps     instant            35             0              0           0
+v1   no keys, blocks overlaps     after a turn       35            13              0           0
+v1   no keys, allows overbooking  instant            35            25              0           0
+v1   no keys, allows overbooking  after a turn       35            25              0           0
+v2   honours keys                 instant            35             0              0           0
+v2   honours keys                 after a turn       35             0              0           0
+v2   no keys, blocks overlaps     instant            35             0              0          30
+v2   no keys, blocks overlaps     after a turn       35             0              0          30
+v2   no keys, allows overbooking  instant            35             0              0          30
+v2   no keys, allows overbooking  after a turn       35             0              0          30
+
+why it double booked (commit delay seconds, what the retry returned):
+  ('v1', 'no keys, blocks overlaps', 5.0) Counter({'SLOT_TAKEN': 13}) delays 2.1 to 6.9
+  ('v1', 'no keys, allows overbooking', 0) Counter({'OK': 25}) delays 2.1 to 11.7
+  ('v1', 'no keys, allows overbooking', 5.0) Counter({'OK': 25}) delays 2.1 to 11.7
+
+== 3. caller talks while the booking is being written
+
+A. default settings, caller stays quiet
+   appointments in clinic system: 1
+   events: [(0.04, 'inference 1'), (1.08, 'handler got 201'), (1.08, 'inference 2'), (1.08, 'model was shown: [\'{"status": 201}\']')]
+   what the model's context says about the call: ['{"status": 201}']
+
+B. default settings, caller says 'thanks' 0.25 s into the write
+   appointments in clinic system: 1
+   events: [(0.03, 'inference 1'), (0.29, 'handler CANCELLED mid-write')]
+   what the model's context says about the call: ['CANCELLED']
+
+C. cancel_on_interruption=False, caller asks 'so am I booked?' mid-write
+   appointments in clinic system: 1
+   events: [(0.03, 'inference 1'), (0.28, 'inference 2'), (0.28, 'model was shown: [\'{"type": "async_tool", "status": "running", "tool_call_id": "c1", "description": "This tool is still running. You will be given its result later. Do not call it again and do not invent a result in the meantime."}\']'), (1.05, 'handler got 201'), (1.05, 'inference 3'), (1.05, 'model was shown: [\'{"type": "async_tool", "status": "running", "tool_call_id": "c1", "description": "This tool is still running. You will be given its result later. Do not call it again and do not invent a result in the meantime."}\']')]
+   what the model's context says about the call: ['{"type": "async_tool", "status": "running", "tool_call_id": "c1", "description": "This tool is still running. You will be given its result later. Do not call it again and do not invent a result in the meantime."}']
+
+D. write owned by the booking service, caller says 'thanks'
+   appointments in clinic system: 1
+   events: [(0.03, 'inference 1'), (0.28, 'handler CANCELLED mid-write')]
+   what the model's context says about the call: ['CANCELLED']
+   booking service ledger: {'outcome': 201, 'at': 1.05}
+
+== 4. model claims a booking too early
+pattern matching: caught 8/20 ways of saying 'booked', false alarms 0/8
+  slipped through: ['Done! See you Tuesday at ten.', "Perfect, we'll see you on Tuesday.", "That's taken care of.", "You're in for ten o'clock on Tuesday.", "I've put you in with Dr. Patel at ten.", 'Tuesday at ten is yours.'] ...
+speech lock off: false claims reaching the voice 20/20, our own line still spoken: True
+speech lock on : false claims reaching the voice 0/20, our own line still spoken: True
+
+== 5. hostile model
+model may propose again after a write: 100,000 hostile calls -> violations: {'more than one appointment from one call': 132}
+  ended as: {'read_back': 71387, 'collect': 21249, 'booked': 2321, 'unknown': 3485, 'handoff': 1558}
+  shortest example of 'more than one appointment from one call': propose[read_back] , yes[read_back] , heard , yes->TIMEOUT_DONE->unconfirmed , propose[read_back] , heard , yes->OK->booked
+one write per call: 1,000,000 hostile calls -> violations: none
+  ended as: {'read_back': 659539, 'collect': 212501, 'booked': 40869, 'unknown': 61284, 'handoff': 25807}
+
+== 6. whole bot through Pipecat Evals, scripted model
+  ✓ ws://localhost:7860/ws booking/happy_path (1090ms)
+  ✓ ws://localhost:7860/ws booking/yeah_actually_no (449ms)
+  ✓ ws://localhost:7860/ws booking/yes_before_read_back_finished (125ms)
+    early 'you are booked' lines stopped: 3
+  ✓ ws://localhost:7860/ws slow/caller_talks_over_the_write (1975ms)
+    early 'you are booked' lines stopped: 2
+  ✓ ws://localhost:7860/ws fault/clinic_system_hangs_then_commits_late (1961ms)
+    early 'you are booked' lines stopped: 1
+
+== 7. can a repeated eval suite fail a build?
+one failing scenario, single run: exit 1
+same scenario, --repeat 3, 0 of 3 pass: exit 0
+
+real	2m29.954s
+user	0m34.836s
+sys	0m1.869s

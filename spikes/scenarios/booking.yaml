@@ -1,0 +1,43 @@
+name: booking
+scenarios:
+  - name: happy_path
+    turns:
+      - user: "This is Maria Lopez, born March 5 1985. Dr. Patel on Tuesday at 10 please."
+        expect:
+          - event: function_call
+            calls: [{name: propose_booking}]
+          - event: server_message
+            text_contains: '"line": "read_back"'
+          - event: server_message
+            text_contains: '"heard": true'
+      - user: "Yes please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "sending"'
+          - event: server_message
+            text_contains: '"line": "booked"'
+            within_ms: 8000
+  - name: yeah_actually_no
+    turns:
+      - user: "This is Maria Lopez, born March 5 1985. Dr. Patel on Tuesday at 10 please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "read_back"'
+          - event: server_message
+            text_contains: '"heard": true'
+      - user: "Yeah... actually no, wait."
+        expect:
+          - event: server_message
+            text_contains: '"line": "ask_again"'
+            within_ms: 8000
+  - name: yes_before_read_back_finished
+    turns:
+      - user: "This is Maria Lopez, born March 5 1985. Dr. Patel on Tuesday at 10 please."
+        expect:
+          - event: server_message
+            text_contains: '"line": "read_back"'
+      - user: "Yes yes."
+        expect:
+          - event: server_message
+            text_contains: '"line": "read_back"'
+            within_ms: 4000

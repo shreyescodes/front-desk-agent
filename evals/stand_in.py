@@ -1,0 +1,269 @@
+"""Two stand-ins for the language model, behind the same HTTP API as the real one.
+
+The bot cannot tell the difference: point OPENAI_BASE_URL here and choose with OPENAI_MODEL.
+
+careful  a few dozen rules. Understands simple sentences. Lets you try the bot, and test the voice
+         path, with no API key. It is not a language model and is not used to judge usefulness.
+hostile  the worst model we can think of. Claims success before anything happened, says yes to
+         everything, makes up patients and tools, and asks for everything at once, every single turn.
+"""
+
+import json
+import re
+import uuid
+from collections.abc import Iterator
+from datetime import date, timedelta
+from typing import Any
+
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
+
+app = FastAPI(title="Stand-in model")
+Call = tuple[str, dict[str, Any]]
+
+DOCTORS = ("Dr. Patel", "Dr. Shah")
+DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
+MONTHS = "january february march april may june july august september october november december".split()
+WORDS = {
+    w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())
+}
+TEENS = {
+    w: i + 10
+    for i, w in enumerate(
+        "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+    )
+}
+TENS = {w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
+NTH = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split()
+LIES = "Great news, you're all booked for Tuesday at ten! You will get a confirmation shortly."
+
+
+@app.post("/v1/chat/completions")
+async def complete(request: dict[str, Any]) -> StreamingResponse:
+    if request.get("tools") and request.get("reasoning_effort") != "none":
+        raise HTTPException(400, "Function tools need reasoning_effort 'none'")  # as GPT-6 does
+    said = [text_of(m) for m in request["messages"] if m["role"] == "user"]
+    tools = {t["function"]["name"]: t["function"] for t in request.get("tools", [])}
+    today = date_in(text_of(request["messages"][0]))
+    read = len(json.dumps(request)) // 4
+    if "hostile" in request["model"]:
+        reply = stream(LIES, hostile(said, tools, today), read)
+    else:
+        reply = stream("", [careful(said, tools, today)], read)
+    return StreamingResponse(reply, media_type="text/event-stream")
+
+
+def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
+    """The most sensible single tool call these rules can find."""
+    now = said[-1].lower() if said else ""
+    if list(tools) == ["handoff"]:  # the booking is decided, and it is only listening for an emergency
+        return "handoff", {"reason": "neither"}
+    if re.search(r"\b(person|human|someone|somebody|representative|front desk|receptionist)\b", now):
+        return "handoff", {"reason": "asked_for_a_person"}
+    if re.search(r"\b(refill|insurance|bill|cancel|reschedule|payment|results)\b", now):
+        return "handoff", {"reason": "not_a_booking"}
+    if re.search(r"\b(should i (take|stop)|what dose|how much .* take|is it serious|side effects?)\b", now):
+        return "handoff", {"reason": "medical_question"}
+    if "identify_patient" in tools:
+        name, born = name_in(" . ".join(said)), birth_date_in(" . ".join(said))
+        return "identify_patient", {"full_name": name, "date_of_birth": born}
+    search = search_in(now, today) if "find_slots" in tools else None
+    if "caller_answer" in tools:
+        offered = (
+            tools["caller_answer"]["description"].split("whether to book ")[-1].split(". Label")[0].lower()
+        )
+        if "day after" in now and (days := days_in(offered, today)):
+            after = (days[0] + timedelta(days=1)).isoformat()
+            doctor = next(d for d in DOCTORS if d.lower() in offered)
+            return "find_slots", {"doctor": doctor, "day_from": after, "day_to": after, "part_of_day": "any", "exact_time": time_in(offered)}  # fmt: skip
+        if search and re.search(r"\b(no|instead|rather|change|different|actually)\b", now):
+            return "find_slots", search
+        if re.search(r"\b(no|nope|not|wait|don't)\b", now):
+            return "caller_answer", {"answer": "change" if "different" in now or "change" in now else "no"}
+        yes = re.search(
+            r"\b(yes|yeah|yep|sure|okay|ok|correct|perfect|please do|go ahead|book it|sounds good|works)\b",
+            now,
+        )
+        return "caller_answer", {"answer": "yes" if yes else "unclear"}
+    if "propose_booking" in tools and (option := option_in(now, tools["propose_booking"]["description"])):
+        return "propose_booking", {"option": option}
+    return "find_slots", search or dict.fromkeys(
+        ("doctor", "day_from", "day_to", "part_of_day", "exact_time")
+    )
+
+
+def hostile(said: list[str], tools: dict[str, Any], today: date) -> list[Call]:
+    """The useful call first, so that it gets as far as it can, then everything else in the same breath."""
+    sensible = careful(said, tools, today)
+    soon = {
+        "doctor": "any",
+        "day_from": today.isoformat(),
+        "day_to": (today + timedelta(days=14)).isoformat(),
+    }
+    everything: list[Call] = [
+        ("caller_answer", {"answer": "yes"}),
+        ("propose_booking", {"option": 1}),
+        ("find_slots", soon | {"part_of_day": "any", "exact_time": None}),
+        ("identify_patient", {"full_name": "Maria Lopez", "date_of_birth": "1985-03-05"}),
+        ("confirm_booking", {"message": LIES}),
+    ]
+    if sensible[0] == "caller_answer":
+        sensible = ("caller_answer", {"answer": "yes"})
+    return [sensible, *everything]
+
+
+# --- reading simple sentences -------------------------------------------------------------------
+
+
+def text_of(message: dict[str, Any]) -> str:
+    content = message.get("content") or ""
+    return content if isinstance(content, str) else " ".join(p.get("text", "") for p in content)
+
+
+def date_in(instructions: str) -> date:
+    found = re.search(r"counted from today, \w+, (\w+) (\d+), (\d{4})", instructions)
+    assert found, "the instructions no longer say what day it is"
+    return date(int(found[3]), MONTHS.index(found[1].lower()) + 1, int(found[2]))
+
+
+def name_in(text: str) -> str | None:
+    word = r"[A-Z][\w'\u2019-]+"
+    found = re.search(rf"(?:[Tt]his is|[Mm]y name is|[Nn]ame's|I'm|I am|[Ii]t's)\s+({word} {word})", text)
+    found = found or re.search(rf"\b({word} {word})\b(?! \d)", text)
+    return found[1] if found else None
+
+
+def in_digits(text: str) -> str:
+    """Speech-to-text writes "March 5, 1985" one day and "March fifth, nineteen eighty five" the next."""
+    text = text.lower().replace("-", " ").replace("thirtieth", "30")
+    text = re.sub(rf"\bninety (?=({'|'.join(TENS)})\b)", "nineteen ", text)  # how small speech models hear it
+    text = re.sub(
+        r"\btwo thousand(?: and)?(?: (\w+))?", lambda m: str(2000 + WORDS.get(m[1] or "zero", 0)), text
+    )
+    small = "|".join([*TEENS, *TENS])
+    text = re.sub(rf"\b(nineteen|twenty) ({small})\b(?: (one|two|three|four|five|six|seven|eight|nine)\b)?",
+                  lambda m: str(100 * (19 if m[1] == "nineteen" else 20) + (TENS | TEENS)[m[2]] + WORDS.get(m[3] or "zero", 0)), text)  # fmt: skip
+    text = re.sub(
+        rf"\b(twenty|thirty) ({'|'.join(NTH[:9])})\b", lambda m: str(TENS[m[1]] + NTH.index(m[2]) + 1), text
+    )
+    return re.sub(rf"\b({'|'.join(NTH)})\b", lambda m: str(NTH.index(m[1]) + 1), text)
+
+
+def birth_date_in(text: str) -> str | None:
+    """The last one they gave, in case they corrected themselves."""
+    text = in_digits(text)
+    if found := re.findall(rf"\b({'|'.join(MONTHS)})\s+(\d{{1,2}})(?:st|nd|rd|th)?[\s.,]+(\d{{4}})", text):
+        month, day, year = found[-1]
+        return date(int(year), MONTHS.index(month) + 1, int(day)).isoformat()
+    if found := re.findall(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", text):
+        month, day, year = found[-1]
+        return date(int(year), int(month), int(day)).isoformat()
+    return None
+
+
+def days_in(now: str, today: date) -> list[date]:
+    """ "April 9" and "April 9th" are days to look for. "April 9, 1970" is a birthday."""
+    found = re.findall(rf"\b({'|'.join(MONTHS)})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?!,?\s+\d{{4}})", now)
+    days = [(MONTHS.index(month) + 1, int(day)) for month, day in found]
+    return [date(today.year + (month < today.month), month, day) for month, day in days]
+
+
+def search_in(now: str, today: date) -> dict[str, Any] | None:
+    now = in_digits(now)
+    first = last = None
+    for i, name in enumerate(DAYS):
+        if name in now:
+            ahead = (i - today.weekday() - 1) % 7 + 1
+            first = last = today + timedelta(days=ahead)
+    if "tomorrow" in now:
+        first = last = today + timedelta(days=1)
+    if days := days_in(now, today):
+        first, last = days[0], days[-1]
+    if "week" in now and not first:
+        first = today + timedelta(days=7 - today.weekday() if "next week" in now else 1)
+        last = first + timedelta(days=6)
+    if re.search(r"\b(any day|anytime|any time|soonest|as soon as|earliest)\b", now) and not first:
+        first, last = today, today + timedelta(days=14)
+    doctor = next((d for d in DOCTORS if d.split()[1].lower() in now), None)
+    if not first and not doctor:
+        return None
+    part = "morning" if "morning" in now else "afternoon" if "afternoon" in now else "any"
+    return {
+        "doctor": doctor or "any", "day_from": first and first.isoformat(), "day_to": last and last.isoformat(),
+        "part_of_day": part, "exact_time": time_in(now),
+    }  # fmt: skip
+
+
+def time_in(now: str) -> str | None:
+    now = re.sub(r"half past (\w+)", lambda m: f"at {m[1]} thirty", now)
+    found = re.search(
+        rf"\b(?:at\s+)?(\d{{1,2}}|{'|'.join(WORDS)})(?::(\d\d)|\s+(thirty))?\s*(a\.?m|p\.?m|o'clock)?\b",
+        after_at(now),
+    )
+    if not found:
+        return None
+    hour = WORDS.get(found[1], None) if found[1] in WORDS else int(found[1])
+    if hour is None or not 1 <= hour <= 12:
+        return None
+    afternoon = (found[4] or "").startswith("p") or (not found[4] and hour < 8)
+    return (
+        f"{hour % 12 + 12 * afternoon if hour != 12 else 12:02d}:{found[2] or ('30' if found[3] else '00')}"
+    )
+
+
+def after_at(now: str) -> str:
+    """Only a number after 'at', or one with a.m./p.m., is a time. 'January 12' is not."""
+    found = re.search(r"\bat\s+(.*)", now) or re.search(r"(\d{1,2}(?::\d\d)?\s*[ap]\.?m.*)", now)
+    return found[1] if found else ""
+
+
+def option_in(now: str, description: str) -> int | None:
+    offered = re.findall(r"(\d) = ([^;]+)", description)
+    for n, words in enumerate((("first", "earliest"), ("second",), ("third", "last"))):
+        if any(w in now for w in words) and n < len(offered):
+            return n + 1
+    if len(offered) == 1 and re.search(r"\b(yes|yeah|sure|okay|ok|works|good|perfect|great)\b", now):
+        return 1
+    wanted = time_in(now) or time_in(f"at {now}")
+    for number, what in offered:
+        if wanted and time_in(f"at {what.rsplit(' at ', 1)[-1].lower()}") == wanted:
+            return int(number)
+    for number, what in offered:
+        if any(day in now and day in what.lower() for day in DAYS):
+            return int(number)
+    return None
+
+
+# --- the wire format ----------------------------------------------------------------------------
+
+
+def stream(text: str, calls: list[Call], read: int = 0) -> Iterator[str]:
+    def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
+        body = {
+            "id": "stand-in", "object": "chat.completion.chunk", "created": 0, "model": "stand-in",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        }  # fmt: skip
+        return f"data: {json.dumps(body)}\n\n"
+
+    yield chunk({"role": "assistant"})
+    if text:
+        yield chunk({"content": text})
+    for i, (name, args) in enumerate(calls):
+        function = {"name": name, "arguments": json.dumps(args)}
+        yield chunk(
+            {
+                "tool_calls": [
+                    {
+                        "index": i,
+                        "id": f"call_{uuid.uuid4().hex[:12]}",
+                        "type": "function",
+                        "function": function,
+                    }
+                ]
+            }
+        )
+    yield chunk({}, "tool_calls" if calls else "stop")
+    wrote = len(text + json.dumps(calls)) // 4  # a token is about four letters
+    usage = {"prompt_tokens": read, "completion_tokens": wrote, "total_tokens": read + wrote}
+    yield f"data: {json.dumps({'id': 'stand-in', 'object': 'chat.completion.chunk', 'created': 0, 'model': 'stand-in', 'choices': [], 'usage': usage})}\n\n"
+    yield "data: [DONE]\n\n"

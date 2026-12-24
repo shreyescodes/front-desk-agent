@@ -1,4 +1,5 @@
-"""The clinic's system, as we see it: five questions we can ask over HTTP, and what the answers mean.
+"""The clinic's system, as we see it: five questions a call can ask over HTTP, and what the answers mean.
+The dashboards ask four more, and one of them cancels.
 
 It is the only truth about appointments. We hold requests, never appointments.
 """
@@ -145,6 +146,29 @@ class HttpClinic:
     async def appointments(self, patient_id: int) -> list[Any]:
         return await self._ask("GET", "/appointments", rows, params={"patient_id": patient_id})
 
+    # --- for the dashboards (server/dashboards.py). Nothing in a call uses these ---
+
+    async def patient(self, patient_id: int) -> dict[str, Any]:
+        return await self._ask("GET", f"/patients/{patient_id}", one_row)
+
+    async def patients(self) -> list[Any]:
+        return await self._ask("GET", "/patients", rows)
+
+    async def schedule(self, start: datetime, end: datetime) -> list[Any]:
+        return await self._ask(
+            "GET", "/schedule", rows, params={"start": start.isoformat(), "end": end.isoformat()}
+        )
+
+    async def cancel(self, patient_id: int, appointment_id: int) -> bool:
+        """True: the clinic says it is gone. False: it says there was no such appointment of theirs.
+        No answer is ClinicDown, which means nobody knows yet (R4)."""
+        return await self._ask(
+            "DELETE",
+            f"/appointments/{appointment_id}",
+            lambda body: body["cancelled"] is True,
+            params={"patient_id": patient_id},
+        )
+
     async def honours_keys(self) -> bool:
         if self._keys is not None:
             return self._keys
@@ -157,6 +181,12 @@ class HttpClinic:
 def rows(body: Any) -> list[Any]:
     if not isinstance(body, list):  # {"error": "..."} is not an empty list, and not a full one either
         raise TypeError("expected a list")
+    return body
+
+
+def one_row(body: Any) -> dict[str, Any]:
+    if not isinstance(body, dict) or "id" not in body:
+        raise TypeError("expected one record")
     return body
 
 

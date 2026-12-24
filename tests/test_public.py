@@ -6,6 +6,7 @@ pretend ones in here, so that they can be made to fail.
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import re
@@ -227,6 +228,21 @@ class TestDoor:
         inline = re.findall(r"<script(?![^>]*\ssrc=)", page.read_text())
         assert len(re.findall("'sha256-", policy(page))) == len(inline) > 0
         assert "unsafe-inline" not in policy(page).split("script-src")[1].split(";")[0]
+
+    def test_every_page_may_run_its_own_scripts_too(self) -> None:
+        """The sign-in pages and the dashboards are served under the same policy as the call page."""
+        from server.door import policy
+
+        pages = sorted(Path("trace/out").rglob("*.html"))
+        if not pages:
+            pytest.skip("the page is not built. `make setup` does that")
+        allowed = policy(Path("trace/out"))
+        for name in ("login", "welcome", "patient", "admin"):
+            assert Path(f"trace/out/{name}/index.html") in pages, name
+        for page in pages:
+            for script in re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", page.read_text(), re.S):
+                digest = base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()
+                assert f"'sha256-{digest}'" in allowed, page
 
 
 # --- what a visitor sees -------------------------------------------------------------------------

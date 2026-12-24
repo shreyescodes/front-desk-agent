@@ -25,13 +25,15 @@ from core.policy import LONGEST_CALL
 from core.reconciler import Reconciler
 from core.when import Clock
 from server import alerts, config
+from server.accounts import Accounts
 from server.cost import AT_WORST, dollars
+from server.dashboards import dashboards
 from server.door import PAGE, Visitor, door, remember
-from server.records import DAY, HOUR, Limits, Records
+from server.records import DAY, HOUR, Limits
 
 log = logging.getLogger("frontdesk.backoffice")
 clock = Clock()
-store = Records(config.FRONTDESK_DB)
+store = Accounts(config.FRONTDESK_DB)
 clinic = HttpClinic(config.CLINIC_URL, config.CLINIC_TIMEOUT)
 http = httpx.AsyncClient(timeout=10)
 limits = Limits(
@@ -199,9 +201,17 @@ async def calls(visitor: Who) -> list[dict[str, Any]]:
 
 @api.get("/calls/{call_id}")
 async def call(call_id: str, visitor: Who) -> dict[str, Any]:
-    found = await store.call(call_id, visitor.id, visitor.owner)
+    found = await whole_call(call_id, visitor.id, visitor.owner)
     if not found:
         raise HTTPException(404)
+    return found
+
+
+async def whole_call(call_id: str, visitor: str, owner: bool) -> dict[str, Any] | None:
+    """One call as the page shows it: what was said, what was asked of the clinic, and what it holds now."""
+    found = await store.call(call_id, visitor, owner)
+    if not found:
+        return None
     attempts = await store.query("SELECT * FROM attempt WHERE call_id = %s ORDER BY sent_at", call_id)
     return found | {
         "events": await store.query(
@@ -294,5 +304,6 @@ async def health() -> JSONResponse:
 
 
 app.include_router(api)
+app.include_router(dashboards(store, clinic, clock, whole_call, ask_clinic, work.set))
 if PAGE.exists():  # `make setup` builds it
     app.mount("/", StaticFiles(directory=PAGE, html=True))

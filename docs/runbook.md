@@ -54,5 +54,5 @@ Nothing takes a copy on its own yet. For a demo that is all right. For a clinic 
 ## What this does not have
 
 Written down so that nobody finds out at night: no second machine, so if this one is down, nobody answers. No backups on
-a schedule. No list of who looked at what. One key for all visitors, so one of them cannot be shut out alone. And no
+a schedule. One key for all visitors, so one of them cannot be shut out alone. And no
 person on call, except you.

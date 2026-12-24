@@ -56,7 +56,15 @@ python3 -c "import secrets; print(secrets.token_urlsafe(18)); print(secrets.toke
    Nine lines, all `ok`. "Heard 5.0 seconds of the greeting" is the one that matters: it means that sound gets through.
 7. **Open your own link,** `https://YOUR-COPY.up.railway.app/?key=YOUR-OWNER-KEY`, make a few calls, and tick "Let every
    visitor see this call" under the good ones. A visitor who only looks will see those.
-8. **Give away the other link.** Put it in the README, and in the repo's secrets as `DEMO_LINK`: then GitHub rings the
+8. **Make the first front-desk account.** With the database's public address from Railway (Postgres, Connect):
+
+   ```bash
+   DATABASE_URL="postgresql://..." SITE_URL="https://YOUR-COPY.up.railway.app" uv run python -m tools.admin
+   ```
+
+   It prints a link that works once, for 7 days. Whoever opens it chooses an email and a password. After that, staff
+   invite each other, and patients, from `/admin/`.
+9. **Give away the other link.** Put it in the README, and in the repo's secrets as `DEMO_LINK`: then GitHub rings the
    copy every morning and sends you an email if it does not answer.
 
 ## What it costs to run

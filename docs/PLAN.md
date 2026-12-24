@@ -82,6 +82,10 @@ the bookings in flight are rows in Postgres. Each of those tools answers a quest
 | `call_event` | everything that happened in a call, in order | |
 | `alert` | what somebody has to know, and when it was sent | one for each thing that went wrong |
 | `migration` | which files in `core/migrations/` this database has had | |
+| `account` | who may sign in: a patient of the clinic, or the front desk's staff. Passwords as scrypt | one email per account; one account per patient; only a patient has a patient |
+| `invite` | one-time links to make an account, as SHA-256 | |
+| `session` | who is signed in, as SHA-256 of the cookie | |
+| `audit` | who signed in, looked at whose records, or changed what. Ids only | |
 
 Appointments are not here. They live in the clinic's system, which is a different process with a different database.
 
@@ -106,6 +110,7 @@ Appointments are not here. They live in the clinic's system, which is a differen
 | Patient search | `POST /patients/search`, not a GET | A GET puts the date of birth in every access log |
 
 | The page is a demo tool on one machine | It has a door, limits, and a clinic for each visitor to break | A link in a CV is opened by strangers |
+| Not in the brief | A dashboard for patients and one for the front desk, with accounts | Asked for after the brief. What happens after a call is handed over has to be seen somewhere |
 
 ## Known holes
 
@@ -116,6 +121,14 @@ Appointments are not here. They live in the clinic's system, which is a differen
   second half of "you're booked with...", we think that they heard it.
 - "He can't breathe" silences what is being said at once, but the line about 911 still has to be made. That takes about
   a second with the local voice.
+
+- Nothing sends an email. The front desk copies an invite link and gives it to the patient themselves.
+- Sign-in is limited per account, not per address: five wrong passwords lock that account for 15 minutes, so anybody who
+  knows an email can keep its owner out. Trying one password on many accounts is not slowed down at all.
+- No second factor for the front desk.
+- A patient sees only the calls in which the agent found them since this version, and earlier ones in which something
+  was booked for them.
+- Somebody who cancels on the dashboard is not told by phone, and nobody else is told either. It is in the record.
 
 ## Risks, in order
 

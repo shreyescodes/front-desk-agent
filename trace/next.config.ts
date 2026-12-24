@@ -7,6 +7,6 @@ const config: NextConfig = {
   devIndicators: false,
   ...(working
     ? { rewrites: async () => [{ source: "/api/:path*", destination: "http://127.0.0.1:3000/api/:path*" }] }
-    : { output: "export" }),
+    : { output: "export", trailingSlash: true }), // trailingSlash: /login/ is login/index.html, which the back office serves
 };
 export default config;

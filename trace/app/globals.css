@@ -129,11 +129,11 @@ a {
   background: var(--pink);
 }
 
-.staff div + div {
+.copies .staff div + div {
   margin-top: 1.5rem;
 }
 
-.staff button {
+.copies .staff button {
   margin-top: 0.9rem;
   padding: 0.35rem 0.8rem;
   border: 2px solid var(--ink);
@@ -144,7 +144,7 @@ a {
   cursor: pointer;
 }
 
-.staff button:hover {
+.copies .staff button:hover {
   background: var(--ink);
   color: var(--white);
 }
@@ -425,5 +425,428 @@ nav button[aria-current="true"] {
   .copies [data-changed="true"] {
     animation: none;
     transition: none;
+  }
+}
+
+/* --- signing in, and the two dashboards (app/login, app/welcome, app/patient, app/admin) --- */
+
+.slip {
+  max-width: 30rem;
+  margin: 4rem auto;
+  padding: 2rem 2rem 2.5rem;
+  background: var(--white);
+}
+
+.slip h1 {
+  min-height: 0;
+  margin-bottom: 1rem;
+}
+
+.slip > p + p,
+.slip > form + p {
+  margin-top: 1rem;
+}
+
+.form {
+  display: grid;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+
+.form label {
+  display: grid;
+  gap: 0.3rem;
+  font-weight: 650;
+}
+
+.form label .note {
+  font-weight: 400;
+}
+
+input:not([type="checkbox"], [type="radio"]),
+select {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: var(--white);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 400;
+}
+
+select {
+  width: auto;
+  padding: 0.15rem 0.4rem;
+}
+
+.form button,
+.small {
+  justify-self: start;
+  padding: 0.55rem 1.1rem;
+  border: 0;
+  background: var(--ink);
+  color: var(--white);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.small {
+  padding: 0.3rem 0.8rem;
+  white-space: nowrap;
+}
+
+.form button:hover,
+.small:hover {
+  background: #14225c;
+}
+
+.form button:disabled,
+.small:disabled {
+  background: var(--faint);
+  cursor: default;
+}
+
+.plain,
+.small.plain {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.plain:hover,
+.small.plain:hover {
+  background: none;
+  text-decoration-thickness: 2px;
+}
+
+.plain.wide {
+  width: 100%;
+  text-align: left;
+  text-decoration: none;
+}
+
+.problem {
+  padding: 0.6rem 0.8rem;
+  border-left: 4px solid var(--red);
+  background: var(--white);
+  color: var(--red);
+  font-weight: 600;
+}
+
+[role="status"] {
+  font-weight: 650;
+}
+
+.board {
+  display: grid;
+  gap: 1.5rem;
+  max-width: 52rem;
+  margin: 0 auto;
+  padding: 2rem 1.5rem 5rem;
+}
+
+.board.wide {
+  max-width: 72rem;
+}
+
+.top {
+  display: flex;
+  gap: 1.5rem;
+  align-items: end;
+  justify-content: space-between;
+}
+
+.top .who {
+  font-size: 1.5rem;
+  font-weight: 750;
+  line-height: 1.2;
+}
+
+.copy {
+  padding: 1.25rem 1.5rem 1.5rem;
+}
+
+.copy.caller {
+  background: var(--white);
+}
+
+.copy.clinic {
+  background: var(--yellow);
+}
+
+.copy.staff {
+  background: var(--pink);
+}
+
+.copy h2 {
+  padding-bottom: 0.4rem;
+  margin-bottom: 0.9rem;
+  border-bottom: 2px solid currentColor;
+}
+
+.copy h2.gap {
+  margin-top: 2rem;
+}
+
+.copy > p + p,
+.copy > .note + * {
+  margin-top: 0.6rem;
+}
+
+details > summary {
+  cursor: pointer;
+}
+
+details.copy > summary {
+  list-style: none;
+}
+
+details.copy > summary h2 {
+  display: inline;
+  border: 0;
+}
+
+details.copy > summary::after,
+details.copy[open] > summary::after {
+  content: " +";
+  font-weight: 700;
+}
+
+details.copy[open] > summary::after {
+  content: " –";
+}
+
+summary h3 {
+  display: inline;
+  font-size: 1rem;
+}
+
+.copy details {
+  margin-top: 1rem;
+}
+
+.list {
+  margin-top: 0.75rem;
+  padding: 0;
+  list-style: none;
+}
+
+.list > li {
+  display: flex;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.75rem 0;
+}
+
+.list > li + li {
+  border-top: 1px solid rgb(28 46 120 / 0.25);
+}
+
+.list > li > div {
+  flex: 1;
+}
+
+.list > li.call-row {
+  display: block;
+}
+
+.list .done,
+tr.done {
+  opacity: 0.6;
+}
+
+.big {
+  font-size: 1.125rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.big.lie {
+  color: var(--red);
+}
+
+.time {
+  flex: none;
+  width: 5rem;
+  font-weight: 650;
+}
+
+.day + .day {
+  margin-top: 1.25rem;
+}
+
+.day h3 {
+  margin-top: 0.75rem;
+  font-size: 1rem;
+}
+
+.sure {
+  white-space: nowrap;
+}
+
+.said {
+  margin: 0.75rem 0 0.25rem;
+  padding: 0;
+  list-style: none;
+}
+
+.said li {
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.said .who {
+  display: inline-block;
+  min-width: 4rem;
+  color: var(--faint);
+}
+
+.said .caller {
+  font-weight: 650;
+}
+
+.said .clinic {
+  background: var(--yellow);
+}
+
+.one-call {
+  margin-top: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: rgb(200 219 209 / 0.25);
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+}
+
+.tabs a {
+  padding: 0.45rem 0.9rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.tabs a:hover {
+  background: rgb(255 255 255 / 0.4);
+}
+
+.tabs a[aria-current="page"] {
+  background: var(--ink);
+  color: var(--white);
+}
+
+table {
+  width: 100%;
+  margin-top: 0.75rem;
+  border-collapse: collapse;
+}
+
+th {
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+th,
+td {
+  padding: 0.55rem 0.75rem 0.55rem 0;
+  border-bottom: 1px solid rgb(28 46 120 / 0.25);
+  vertical-align: top;
+}
+
+td.act {
+  text-align: right;
+}
+
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.5rem;
+}
+
+.invite .note {
+  flex-basis: 100%;
+}
+
+.invite input {
+  flex: 1;
+  min-width: 12rem;
+  font-size: 0.875rem;
+}
+
+.find {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+  max-width: 24rem;
+  margin-top: 1.25rem;
+  font-weight: 650;
+}
+
+.add {
+  margin-top: 1rem;
+}
+
+.form.row {
+  grid-template-columns: repeat(3, 1fr) auto;
+  align-items: end;
+}
+
+@media (max-width: 40rem) {
+  .slip {
+    margin: 0;
+    padding: 1.5rem 1rem 2rem;
+  }
+
+  .board {
+    padding: 1rem 0.75rem 3rem;
+  }
+
+  .copy {
+    padding: 1rem;
+  }
+
+  .form.row {
+    grid-template-columns: 1fr;
+  }
+
+  .list > li {
+    flex-wrap: wrap;
+  }
+
+  table,
+  tbody,
+  tr,
+  td {
+    display: block;
+  }
+
+  thead {
+    display: none;
+  }
+
+  td {
+    padding: 0.2rem 0;
+    border: 0;
+    text-align: left;
+  }
+
+  td.act {
+    text-align: left;
+  }
+
+  tr {
+    padding: 0.6rem 0;
+    border-bottom: 1px solid rgb(28 46 120 / 0.25);
   }
 }

@@ -317,6 +317,8 @@ class Desk:
         if turn != self._turn:
             return Handled("the caller said something else meanwhile")
         patient = found[0] if len(found) == 1 and self._said_so(found[0]) else None
+        if patient:  # so that the patient can see this call on their dashboard
+            self.note("matched", patient_id=patient.id)
         if patient and await self._store.waiting_for_a_call(patient.id, self._clock.now()):  # R6
             await self._say(
                 self.policy.hand_off("still waits for a call about another one", "already_checking")

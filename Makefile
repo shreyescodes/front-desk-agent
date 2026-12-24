@@ -1,11 +1,12 @@
 RUN = uv run python -m
-.PHONY: help setup page prove demo voice smoke useful second-net spoken public load image clean
+.PHONY: help setup page prove demo voice admin smoke useful second-net spoken public load image clean
 
 help:
 	@echo "make setup       install everything and start Postgres (needs uv, Docker and Node 22+)"
 	@echo "make prove       is it safe? No keys, about 2 minutes"
 	@echo "make demo        call it in your browser with a stand-in model and speech on this machine. No keys"
 	@echo "make demo SPEECH=whisper   the same, but Whisper hears. Better with names that are not English. Apple Silicon"
+	@echo "make admin       print a link that makes an admin account for the dashboards (localhost:3000/admin/)"
 	@echo "make voice       call it with the real model and speech (keys in server/.env)"
 	@echo "make smoke       is it useful? 4 callers, once each, real model"
 	@echo "make useful      is it useful? 12 callers, 10 calls each, real model"
@@ -42,6 +43,9 @@ demo:
 
 voice:
 	$(RUN) tools.up
+
+admin:
+	$(RUN) tools.admin
 
 smoke:
 	$(RUN) evals.useful --smoke

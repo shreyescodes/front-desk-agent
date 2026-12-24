@@ -53,6 +53,30 @@ async def test_the_model_cannot_bring_a_patient_of_its_own(phone: Phone) -> None
     assert phone.desk.policy.patient is None
 
 
+async def test_a_match_is_written_down_by_number_for_the_patients_dashboard() -> None:
+    """Only the clinic's number for them. Their dashboard finds the call by it; nobody else learns more."""
+
+    class Reads(MemoryStore):
+        def __init__(self) -> None:
+            super().__init__()
+            self.matched: list[dict[str, Any]] = []
+
+        async def note(self, call_id: str, at: datetime, kind: str, data: dict[str, Any]) -> None:
+            if kind == "matched":
+                self.matched.append(data)
+
+    store = Reads()
+    phone = Phone(store=store)
+    await phone.desk.start()
+    await phone.tell("Hi, it's Bob.", "identify_patient", **WHO)
+    await asyncio.sleep(0.05)
+    assert store.matched == []
+    await phone.tell(MARIA, "identify_patient", **WHO)
+    await asyncio.sleep(0.05)
+    assert phone.desk.policy.patient
+    assert store.matched == [{"patient_id": phone.desk.policy.patient.id}]
+
+
 async def test_who_and_when_in_one_breath(phone: Phone) -> None:
     done = await phone.tell(f"{MARIA} Tuesday at ten.", "identify_patient", **WHO)
     assert done and done.again, "the model must get to run once more on the same words"

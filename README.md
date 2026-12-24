@@ -132,7 +132,7 @@ make prove     # is it safe? No keys, about 2 minutes
 make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (600 MB, once)
 ```
 
-`make prove` runs 611 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 23 of
+`make prove` runs 678 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 23 of
 the tests each take one guard away and check that the simulation notices.
 
 With an OpenAI and a Deepgram key in `server/.env` (copy `server/.env.example`):
@@ -145,6 +145,15 @@ make smoke     # is it useful? 4 callers. `make useful` is 12 callers, 10 calls 
 `make spoken` makes six spoken calls with the lying model and then listens to the recordings. `make public` kills the bot
 in the middle of a booking and ships a new version in the middle of a call. `make load` finds out how many calls are too
 many. `make` lists the rest.
+
+**Accounts and dashboards.** Patients and the front desk sign in at `/login/`. `make admin` prints a link that makes
+the first front-desk account; it works once, for 7 days. From the front desk's dashboard (`/admin/`) you can see the
+jobs the agent left, the clinic's schedule, every patient and call, and who did what. A patient gets an account from a
+link that the front desk makes for them. On their own dashboard (`/patient/`) they see their appointments as the
+clinic's system holds them, the calls in which the agent found them, and any call-back they are waiting for. They can
+also cancel an appointment that has not started. If the clinic's system does not answer, both dashboards say so,
+and never show an empty list. Passwords are scrypt. A sign-in lasts 12 hours for staff and 7 days for patients. After 5
+wrong passwords an account waits 15 minutes. Ids only in the record of who did what.
 
 **On the internet:** [docs/deploy.md](docs/deploy.md), about 20 minutes. Visitors come in with a link that has a key in
 it, and each gets a made-up patient and a clinic of their own to break. [docs/runbook.md](docs/runbook.md) says what to do

@@ -168,6 +168,46 @@ async def search(who: Search) -> list[dict[str, Any]]:
     return found
 
 
+@app.get("/patients")
+async def everyone() -> list[dict[str, Any]]:
+    """The front desk's list. Any clinic system has one."""
+    must_be_up()
+    return await rows(
+        "SELECT id, first_name, last_name, born, phone FROM patient ORDER BY last_name, first_name, id"
+    )
+
+
+@app.get("/patients/{patient_id}")
+async def one_patient(patient_id: int) -> dict[str, Any]:
+    must_be_up(patient_id)
+    found = await rows("SELECT id, first_name, last_name, born, phone FROM patient WHERE id = %s", patient_id)
+    if not found:
+        raise HTTPException(404, "no such patient")
+    return found[0]
+
+
+@app.get("/schedule")
+async def schedule(start: datetime, end: datetime) -> list[dict[str, Any]]:
+    """Every appointment that starts in [start, end), for the front desk."""
+    must_be_up()
+    return await rows(
+        "SELECT a.id, a.doctor_id, d.name AS doctor, a.patient_id, p.first_name, p.last_name, a.starts_at,"
+        " a.ends_at, a.booked_by FROM appointment a JOIN doctor d ON d.id = a.doctor_id"
+        " JOIN patient p ON p.id = a.patient_id WHERE a.starts_at >= %s AND a.starts_at < %s ORDER BY a.starts_at, d.name",
+        start, end,
+    )  # fmt: skip
+
+
+@app.delete("/appointments/{appointment_id}")
+async def cancel(appointment_id: int, patient_id: int) -> dict[str, bool]:
+    """Only that patient's own appointment. False: there was none like it."""
+    must_be_up(patient_id)
+    gone = await rows(
+        "DELETE FROM appointment WHERE id = %s AND patient_id = %s RETURNING id", appointment_id, patient_id
+    )
+    return {"cancelled": bool(gone)}
+
+
 @app.get("/slots")
 async def slots(start: datetime, end: datetime, doctor_id: int | None = None) -> list[dict[str, Any]]:
     must_be_up()

@@ -27,6 +27,18 @@ if (GUEST_KEY or OWNER_KEY) and (min(len(GUEST_KEY), len(OWNER_KEY)) < 16 or GUE
     sys.exit("Set both GUEST_KEY and OWNER_KEY, to different values of 16 characters or more, or neither.")
 
 COOKIE = "visitor"
+# Patients and staff sign in with an account (server/accounts.py), which these check for themselves. The rest of
+# the demo, and every call, still needs the key. Scripts and styles hold nobody's data.
+SIGNED_IN = (
+    "/api/auth/",
+    "/api/admin/",
+    "/api/patient/",
+    "/login",
+    "/welcome",
+    "/admin",
+    "/patient",
+    "/_next/",
+)
 MONTH = 30 * 24 * 3600
 CLOSED = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>Front desk agent</title><body style="font:1.1rem/1.5 system-ui;max-width:32rem;margin:4rem auto;padding:0 1rem">
@@ -83,6 +95,8 @@ async def door(request: Request, go_on: Callable[[Request], Awaitable[Response]]
     """Every request comes through here."""
     if request.url.path == "/health":  # the host asks this one, and it has no cookie
         return await go_on(request)
+    if request.url.path.startswith(SIGNED_IN):
+        return protect(await go_on(request))
     visitor = read(request.cookies.get(COOKIE, "")) or (None if GUEST_KEY else Visitor(OWNER, owner=True))
     if (key := request.query_params.get("key")) is not None:
         found = with_key(key)
@@ -109,10 +123,17 @@ def protect(response: Response) -> Response:
 
 
 def policy(page: Path) -> str:
-    """The page may run its own scripts and talk to this server. Nothing else, whatever ends up in a transcript."""
-    html = page.read_text() if page.exists() else ""
+    """The pages may run their own scripts and talk to this server. Nothing else, whatever ends up in a transcript.
+
+    page: one page, or the folder of all of them. Every page has scripts of its own."""
+    pages = sorted(page.rglob("*.html")) if page.is_dir() else [page] if page.exists() else []
     # Next.js puts the page's data in scripts that have no address.
-    inline = re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", html, re.S)
+    found = [
+        x
+        for one in pages
+        for x in re.findall(r"<script(?![^>]*\ssrc=)[^>]*>(.*?)</script>", one.read_text(), re.S)
+    ]
+    inline = list(dict.fromkeys(found)) if page.is_dir() else found
     hashes = "".join(f" 'sha256-{base64.b64encode(hashlib.sha256(x.encode()).digest()).decode()}'" for x in inline)  # fmt: skip
     return (
         f"default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; media-src 'self' blob:;"
@@ -121,4 +142,4 @@ def policy(page: Path) -> str:
 
 
 PAGE = Path(__file__).parent.parent / "trace" / "out"
-POLICY = policy(PAGE / "index.html")
+POLICY = policy(PAGE)

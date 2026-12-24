@@ -150,15 +150,32 @@ def in_digits(text: str) -> str:
 
 
 def birth_date_in(text: str) -> str | None:
-    """The last one they gave, in case they corrected themselves."""
-    text = in_digits(text)
-    if found := re.findall(rf"\b({'|'.join(MONTHS)})\s+(\d{{1,2}})(?:st|nd|rd|th)?[\s.,]+(\d{{4}})", text):
-        month, day, year = found[-1]
-        return date(int(year), MONTHS.index(month) + 1, int(day)).isoformat()
-    if found := re.findall(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", text):
-        month, day, year = found[-1]
-        return date(int(year), int(month), int(day)).isoformat()
-    return None
+    """The last one they gave, in case they corrected themselves.
+
+    "March 17 1987" and "17 March 1987" are the same day. In digits, 17/03/1987 can only be day first,
+    and 01/02/1987 is read the American way, as January 2. A day that does not exist is no date at all.
+    """
+    text = in_digits(re.sub(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", r"\1/\2/\3", text))  # in_digits eats "-"
+    months, nth = "|".join(MONTHS), "(?:st|nd|rd|th)?"
+    found = [
+        (m.end(), real_date(m[3], MONTHS.index(m[1]) + 1, m[2]))
+        for m in re.finditer(rf"\b({months})\s+(\d{{1,2}}){nth}[\s.,]+(\d{{4}})", text)
+    ] + [
+        (m.end(), real_date(m[3], MONTHS.index(m[2]) + 1, m[1]))
+        for m in re.finditer(rf"\b(\d{{1,2}}){nth}\s+(?:of\s+)?({months})[\s.,]+(\d{{4}})", text)
+    ]
+    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", text):
+        first, second = int(m[1]), int(m[2])
+        month, day = (second, first) if first > 12 else (first, second)
+        found.append((m.end(), real_date(m[3], month, day)))
+    return max(found, key=lambda f: f[0])[1] if found else None
+
+
+def real_date(year: str | int, month: int, day: str | int) -> str | None:
+    try:
+        return date(int(year), month, int(day)).isoformat()
+    except ValueError:
+        return None
 
 
 def days_in(now: str, today: date) -> list[date]:

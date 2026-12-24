@@ -237,6 +237,49 @@ def dashboards(
     async def cancel_any(appointment_id: int, patient_id: int, who: Admin) -> dict[str, bool]:
         return await cancelling(who, patient_id, appointment_id)
 
+    # Who works when. In the pretend clinic this is a page of ours; a real clinic's system has its own.
+
+    @api.get("/admin/setup")
+    async def setup(_: Admin) -> dict[str, Any]:
+        return dict(await ask_clinic("GET", "/setup"))
+
+    @api.get("/admin/openings")
+    async def openings(_: Admin, days: int = 7, doctor_id: int | None = None) -> list[dict[str, Any]]:
+        """What the agent could offer right now. The same question, asked in the same way."""
+        now = clock.now()
+        try:
+            await clinic.doctors()
+            free = await clinic.open_slots(now, now + timedelta(days=max(1, min(days, 30))), doctor_id)
+        except ClinicDown:
+            raise HTTPException(503, NO_ANSWER) from None
+        return [{"doctor": s.doctor.name, "starts_at": s.starts_at, "ends_at": s.ends_at} for s in free]
+
+    @api.post("/admin/setup/doctors")
+    async def add_doctor(body: dict[str, Any], who: Admin) -> dict[str, Any]:
+        made = await ask_clinic("POST", "/setup/doctors", json=body)
+        await store.audit(who.id, clock.now(), "added a doctor", made["name"])
+        return dict(made)
+
+    @api.put("/admin/setup/doctors/{doctor_id}")
+    async def change_doctor(doctor_id: int, body: dict[str, Any], who: Admin) -> dict[str, Any]:
+        done = await ask_clinic("PUT", f"/setup/doctors/{doctor_id}", json=body)
+        await store.audit(who.id, clock.now(), "changed a doctor's hours", str(body.get("name")))
+        return dict(done)
+
+    @api.post("/admin/setup/special")
+    async def add_special(body: dict[str, Any], who: Admin) -> dict[str, Any]:
+        made = await ask_clinic("POST", "/setup/special", json=body)
+        await store.audit(
+            who.id, clock.now(), "closed or opened some days", f"{made['first']} to {made['last']}"
+        )
+        return dict(made)
+
+    @api.delete("/admin/setup/special/{special_id}")
+    async def drop_special(special_id: int, who: Admin) -> dict[str, Any]:
+        done = await ask_clinic("DELETE", f"/setup/special/{special_id}")
+        await store.audit(who.id, clock.now(), "took back a special day", str(special_id))
+        return dict(done)
+
     @api.get("/admin/patients")
     async def patients(who: Admin) -> list[dict[str, Any]]:
         try:

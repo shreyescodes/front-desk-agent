@@ -6,7 +6,7 @@ It is the only truth about appointments. We hold requests, never appointments.
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Protocol
@@ -26,6 +26,7 @@ class Patient:
     first_name: str
     last_name: str
     born: date
+    phone: str = ""  # only filled in for a record that we have just made
 
     @property
     def name(self) -> str:
@@ -59,6 +60,9 @@ class Clinic(Protocol):
     async def book(self, patient_id: int, slot: Slot, key: str) -> Reply: ...
     async def has_booking(self, patient_id: int, slot: Slot) -> bool: ...
     async def honours_keys(self) -> bool: ...
+    async def born_on(self, born: date) -> list[Patient]: ...
+    async def register(self, first_name: str, last_name: str, born: date, phone: str) -> Patient: ...
+    async def unregister(self, patient_id: int) -> bool: ...
 
 
 class HttpClinic:
@@ -87,8 +91,8 @@ class HttpClinic:
             raise ClinicDown(type(problem).__name__) from None  # the details may hold a patient's
 
     async def doctors(self) -> list[Doctor]:
-        if not self._doctors:
-            self._doctors = await self._ask("GET", "/doctors", read_doctors)
+        """Asked at the start of every call: the front desk may have hired somebody, or put a name right."""
+        self._doctors = await self._ask("GET", "/doctors", read_doctors)
         return list(self._doctors.values())
 
     async def find_patients(self, name: str, born: date) -> list[Patient]:
@@ -97,13 +101,13 @@ class HttpClinic:
         return await self._ask("POST", "/patients/search", read_patients, json=wanted)
 
     async def open_slots(self, start: datetime, end: datetime, doctor_id: int | None) -> list[Slot]:
-        await self.doctors()
+        if not self._doctors:
+            await self.doctors()
         params: dict[str, str | int] = {"start": start.isoformat(), "end": end.isoformat()}
         if doctor_id is not None:
             params["doctor_id"] = doctor_id
         times = await self._ask("GET", "/slots", read_times, params=params)
         if any(doctor not in self._doctors for doctor, _, _ in times):  # somebody new since we last asked
-            self._doctors = {}
             await self.doctors()
         return [Slot(self._doctors[d], starts, ends) for d, starts, ends in times if d in self._doctors]
 
@@ -145,6 +149,20 @@ class HttpClinic:
 
     async def appointments(self, patient_id: int) -> list[Any]:
         return await self._ask("GET", "/appointments", rows, params={"patient_id": patient_id})
+
+    # --- somebody new ---
+
+    async def born_on(self, born: date) -> list[Patient]:
+        return await self._ask("POST", "/patients/born", read_patients, json={"born": born.isoformat()})
+
+    async def register(self, first_name: str, last_name: str, born: date, phone: str) -> Patient:
+        """What comes back is what the clinic wrote down. No answer: it may have, and it may not (R4)."""
+        who = {"first_name": first_name, "last_name": last_name, "born": born.isoformat(), "phone": phone}
+        return await self._ask("POST", "/patients", read_new_patient, json=who)
+
+    async def unregister(self, patient_id: int) -> bool:
+        """True: the record is gone. False: the clinic keeps it, because there are visits on it."""
+        return await self._ask("DELETE", f"/patients/{patient_id}", lambda body: body["removed"] is True)
 
     # --- for the dashboards (server/dashboards.py). Nothing in a call uses these ---
 
@@ -206,6 +224,11 @@ def read_patients(body: Any) -> list[Patient]:
     return [
         Patient(p["id"], p["first_name"], p["last_name"], date.fromisoformat(p["born"])) for p in rows(body)
     ]
+
+
+def read_new_patient(body: Any) -> Patient:
+    [made] = read_patients([body])
+    return replace(made, phone=str(body["phone"]))
 
 
 def read_times(body: Any) -> list[tuple[int, datetime, datetime]]:

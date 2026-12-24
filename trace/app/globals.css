@@ -802,6 +802,41 @@ td.act {
   align-items: end;
 }
 
+.sign-in {
+  margin-bottom: 1.25rem;
+}
+
+.head {
+  display: flex;
+  gap: 1rem;
+  align-items: start;
+  justify-content: space-between;
+}
+
+.form label.show {
+  display: flex;
+}
+
+.week-hours td {
+  vertical-align: top;
+}
+
+.week-hours .plain {
+  margin-right: 1rem;
+}
+
+.range {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+.range input:not([type="checkbox"], [type="radio"]) {
+  width: auto;
+}
+
 @media (max-width: 40rem) {
   .slip {
     margin: 0;

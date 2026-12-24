@@ -70,6 +70,9 @@ export default function Page() {
         {call ? <OneCall key={call.id} call={call} owner={Boolean(me?.owner)} /> : <Nothing running={calls !== null} waiting={calls === undefined || Boolean(id)} />}
       </main>
       <aside>
+        <p className="sign-in">
+          Front desk or patient? <a href="/login/">Sign in</a>
+        </p>
         <Phone me={me} setMe={setMe} onDial={() => pick(null)} />
         {me && <ClinicSwitch key={me.name + me.born} />}
         {calls && calls.length > 0 && (

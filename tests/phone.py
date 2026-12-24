@@ -21,6 +21,7 @@ class QuietClinic:
     def __init__(self, time: Time) -> None:
         self.time, self.takes, self.down, self.reply = time, 0.0, False, Reply.BOOKED
         self.booked: list[tuple[int, Slot]] = []
+        self.registered: list[Patient] = []
 
     async def _answer(self) -> None:
         if self.takes:
@@ -34,6 +35,21 @@ class QuietClinic:
     async def find_patients(self, name: str, born: date) -> list[Patient]:
         await self._answer()
         return [p for p in PATIENTS if p.born == born and p.name == name]
+
+    async def born_on(self, born: date) -> list[Patient]:
+        await self._answer()
+        return [p for p in [*PATIENTS, *self.registered] if p.born == born]
+
+    async def register(self, first_name: str, last_name: str, born: date, phone: str) -> Patient:
+        await self._answer()
+        self.registered.append(Patient(100 + len(self.registered), first_name, last_name, born, phone))
+        return self.registered[-1]
+
+    async def unregister(self, patient_id: int) -> bool:
+        await self._answer()
+        there = [p for p in self.registered if p.id == patient_id]
+        self.registered = [p for p in self.registered if p.id != patient_id]
+        return bool(there)
 
     async def open_slots(self, start: datetime, end: datetime, doctor_id: int | None) -> list[Slot]:
         await self._answer()

@@ -1,7 +1,7 @@
 "use client";
 
-// The front desk's dashboard: the jobs the agent left, the clinic's schedule, the patients and their accounts, every
-// call, the staff, and a record of who did what. Appointments are the clinic's own system's, asked when shown.
+// The front desk's dashboard: the jobs the agent left, the clinic's schedule, its doctors and hours (hours.tsx), the
+// patients and their accounts, every call, the staff, and a record of who did what. Appointments are the clinic's own system's, asked when shown.
 
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -9,11 +9,13 @@ import {
   type AccountRow, type Alert, type Booked, type Invite, type Job, type Patient, type Trail,
 } from "../account";
 import { NewPassword, Problem, Sure, Top, useAsk, useMe, Waiting } from "../kit";
+import { DoctorsAndHours } from "./hours";
 import { clock, rows, verdict, week, type Call, type Listed, type Numbers } from "../read";
 
 const TABS = [
   ["jobs", "Jobs"],
   ["appointments", "Appointments"],
+  ["hours", "Doctors and hours"],
   ["patients", "Patients"],
   ["calls", "Calls"],
   ["accounts", "Accounts"],
@@ -49,6 +51,7 @@ export default function Desk() {
       </nav>
       {tab === "jobs" && <Jobs onCall={(id) => (openCall(id), go("calls"))} />}
       {tab === "appointments" && <Appointments />}
+      {tab === "hours" && <DoctorsAndHours />}
       {tab === "patients" && <Patients />}
       {tab === "calls" && <Calls open={call} onOpen={openCall} />}
       {tab === "accounts" && <Accounts myEmail={me.email} />}
@@ -433,7 +436,7 @@ function Record() {
   return (
     <section className="copy staff">
       <h2>Who did what</h2>
-      <p className="note">Signing in, looking at patients and calls, invites, cancels and accounts. The last 200.</p>
+      <p className="note">Signing in, looking at patients and calls, invites, cancels, doctors and hours, and accounts. The last 200.</p>
       <Waiting reply={trail}>
         {(rows) => (
           <table>

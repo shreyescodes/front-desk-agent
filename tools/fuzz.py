@@ -36,6 +36,7 @@ async def _some_days(first: int) -> tuple[Counter[str], dict[str, int], Counter[
         seen["clinic went silent or failed"] += world.clinic.trouble
         seen["committed after we gave up waiting"] += world.clinic.late
         seen["bot crashed"] += world.crashes
+        seen["new patients registered"] += sum(truth.agreed for _, truth in world.calls)
         for _, truth in world.calls:
             keys = Counter(line.key for line in truth.spoken)
             seen["caller told 'booked'"] += keys["booked"] > 0

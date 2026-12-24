@@ -4,6 +4,9 @@ To stop, one sign is enough. To book, the caller's words and the model's label m
 """
 
 import re
+import unicodedata
+from collections import Counter
+from datetime import date
 from difflib import SequenceMatcher
 from itertools import chain
 
@@ -157,6 +160,40 @@ def is_farewell(words: str, ours: str = "") -> bool:
     return bool(polite) and "?" not in words and adds_nothing(GOODBYES.sub(" ", text), ours)
 
 
+# --- Are they new? ------------------------------------------------------------------------------
+
+NEW_HERE = re.compile(
+    r"\b(i'm new|new (patient|here|to (the|this|your) (clinic|practice|office))|register|registering"
+    r"|become a patient|never been (there|here|to|a patient|seen))\b"
+)
+BEEN_BEFORE = re.compile(
+    r"\b(not (a |that )?new|already|existing|returning|for years"
+    r"|(?<!never )been (there|here|coming|going|seeing|a patient))\b"
+)
+
+
+def says_new(words: str) -> bool:
+    """ "I'm a new patient", before we have looked them up. Not "a new appointment", and not "I'm not new"."""
+    text = plain(words)
+    plainly = not re.search(r"\b(no|not|don't)\b", text)
+    return bool(NEW_HERE.search(text)) and not BEEN_BEFORE.search(text) and plainly
+
+
+def wants_to_register(words: str) -> bool | None:
+    """The answer to "are you a new patient who would like to register?". None: we cannot tell, so we ask again."""
+    text = re.sub(r"\bno (idea|clue)\b", "not sure", plain(words))
+    new, old = bool(NEW_HERE.search(text)), bool(BEEN_BEFORE.search(text))
+    no = bool(re.search(r"\b(no|nope|nah|not)\b", text))
+    if old and not new:  # "Yes, I'm already a patient": they heard "are you a patient?"
+        return False
+    if new and not old and not no:
+        return True
+    if "?" in words or re.search(r"\b(maybe|not sure|don't know|what|again|pardon)\b", text):
+        return None
+    yes = has_yes(words)
+    return yes if yes != no else None
+
+
 # --- Is this urgent? ----------------------------------------------------------------------------
 
 EMERGENCY = (
@@ -264,3 +301,159 @@ def not_a_relative(words: str, first_name: str, birthday: int) -> bool:
     text = f" {plain(words)} "
     day = f" day{birthday} " in text or re.search(rf"\b{birthday}\b", words) is not None
     return day or surname_was_said(words, first_name)
+
+
+# --- Have they said anything else? --------------------------------------------------------------
+
+HELLO = re.compile(
+    r"\b(hello|hi|hey|hiya|namaste|good (morning|afternoon|evening|day)|(is )?(anybody|anyone|somebody|someone) (there|here)"
+    r"|(are )?you (still )?there|can (you|anybody|anyone) hear me)\b"
+)
+HEMMING = set("ah oh okay ok so uh um there well yeah yes".split())
+
+
+def only_hello(words: str) -> bool:
+    """Nothing but a hello. They have not asked for anything yet."""
+    rest, hellos = HELLO.subn(" ", " ".join(re.findall(r"[a-z']+|\d+", _flat(words))))
+    return hellos > 0 and HEMMING.issuperset(rest.split())
+
+
+INTRODUCTION = (
+    YES
+    | SMALL_TALK
+    | set(
+        "am an and appointment been before birth birthday born calling can could date day first full get hello here hey hi "
+        "is it like make my name names need never new o on patient register registered s d ll m schedule see speaking st nd rd "
+        "th there this time to visit want was doctor sorry number area code phone mobile digit digits whole wrong".split()
+    )
+)
+
+
+def only_who(words: str, name: str, born: date, number: str = "") -> bool:
+    """All they have said is who they are, that they want an appointment, and yes to what we asked about that. No day,
+    no doctor, no other wish. A word that nobody expects counts as a wish.
+
+    number: what they said when we asked for their phone number."""
+    text = re.sub(
+        r"\bgood (morning|afternoon|evening)\b", " ", " ".join(re.findall(r"[a-z]+|\d+", _flat(words)))
+    )
+    for phrase in YES_PHRASES:
+        text = re.sub(rf"\b{phrase.replace("'", ' ')}\b", " ", text)
+    said = _without(Counter(text.split()), born)
+    said -= Counter(w for w in re.findall(r"[a-z]+|\d+", number.lower()) if w in DIAL or w.isdigit())
+    parts = re.findall(r"[a-z]+", _flat(name))
+    names = {"".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)}
+    return all(
+        w in INTRODUCTION
+        or (len(w) == 1 and w in "".join(parts))  # spelled out
+        or any(SequenceMatcher(None, w, n).ratio() >= 0.8 for n in names)
+        for w in said
+    )
+
+
+def _without(said: Counter[str], born: date) -> Counter[str]:
+    """Their birth date taken out, as often as they said all of it. "On the 17th" after that is another day."""
+    rest, month = born.year % 100, MONTHS.split()[born.month - 1]
+    years = [f"{born.year}", f"{rest:02d}"]
+    if rest > 9:
+        years += [f"{_two_digits(born.year // 100)} {_two_digits(rest)}", _two_digits(rest)]
+    if 2000 <= born.year < 2010:
+        years += [f"two thousand and {ONES[rest]}", f"two thousand {ONES[rest]}", f"twenty oh {ONES[rest]}"] if rest else ["two thousand"]  # fmt: skip
+    a_date = (
+        [f"{born.day}", f"{born.day:02d}", NTH[born.day - 1], _two_digits(born.day)],
+        [month, f"{born.month}", f"{born.month:02d}", NTH[born.month - 1], _two_digits(born.month)],
+        years,
+    )
+    while True:
+        left = Counter(said)
+        for ways in a_date:
+            way = next((w for w in ways if Counter(w.split()) <= left), None)
+            if way is None:
+                return said
+            left -= Counter(way.split())
+        said = left
+
+
+# --- What may go into a new record --------------------------------------------------------------
+
+DIGITS = {w: str(n) for n, w in enumerate(ONES[:10])} | {"oh": "0", "o": "0"}
+DIAL = {*DIGITS, "double", "triple", "plus"}
+WHOLE_WITH_CODE = {"91": 12, "1": 11}  # India, and North America
+A_NAME = re.compile(r"[a-z]+(['.-]?[a-z]+)*\.?( [a-z]+(['.-]?[a-z]+)*\.?){1,4}")  # two to five parts
+
+
+def phone_in(words: str) -> str | None:
+    """The digits they said. Less than ten is a piece of a number, or no number at all.
+
+    A country code goes in front, wherever they said it. "984 506 789", then "plus 91", is nine digits, not eleven."""
+    said, *rest = re.split(r"\bplus\b", words.lower().replace("+", " plus "), maxsplit=1)
+    number, abroad = _digits(said), _digits(" ".join(rest))
+    if 0 < len(abroad) <= 3:
+        number = abroad + number if len(number) >= 10 else ""
+    elif abroad:
+        whole = next((n for code, n in WHOLE_WITH_CODE.items() if abroad.startswith(code)), len(abroad))
+        number = abroad if len(abroad) == whole else ""
+    return number if 10 <= len(number) <= 15 else None
+
+
+def _digits(words: str) -> str:
+    said, times = "", 1
+    for word in re.findall(r"[a-z]+|\d+", words):
+        if word in ("double", "triple"):
+            times = 2 if word == "double" else 3
+            continue
+        digits = word if word.isdigit() else DIGITS.get(word, "")
+        said += digits[:1] * (times - 1) + digits
+        times = 1
+    return said
+
+
+def a_piece(words: str) -> bool:
+    """Some of a phone number: they are trying, and we did not hear all of it."""
+    return len(_digits(words.lower())) >= 3
+
+
+def wrong_number(words: str) -> bool:
+    """The answer to "is that right?" is no, and it is about the phone number, not a name or a birth date."""
+    about_birth = re.search(rf"\b(born|birth|birthday|{MONTHS.replace(' ', '|')})\b", words.lower())
+    about_it = re.search(r"\b(number|digits?|phone|mobile)\b", words.lower()) or a_piece(words)
+    return details_right(words) is False and bool(about_it) and not about_birth
+
+
+def said_exactly(words: str, name: str, born: date) -> bool:
+    """Everything that would be written down was heard, letter by letter: a full name, said in one go or spelled
+    out, and a birth date. Looking somebody up may be off by a letter, because the clinic then says who it is. In
+    a new record it is the caller's words that become the clinic's."""
+    if not A_NAME.fullmatch(_flat(name)):
+        return False
+    said = re.findall(r"[a-z]+", _flat(words).replace("'", ""))
+    wanted = re.sub(r"[^a-z]", "", _flat(name))
+    runs = ("".join(said[i:j]) for i in range(len(said)) for j in range(i + 1, min(len(said), i + 40) + 1))
+    return wanted in runs and year_was_said(words, born.year) and _day_was_said(words, born)
+
+
+def details_right(words: str) -> bool | None:
+    """The answer to "is that right?", about a record we have just made. Any doubt at all is a no."""
+    if regrets(words):
+        return False
+    return True if has_yes(words) and "?" not in words else None
+
+
+def may_be_the_same(one: str, other: str) -> bool:
+    """Two names with the same birth date. A twin is a yes too: better one call back than the same person twice."""
+    a, b = (re.sub(r"[^a-z]", "", _flat(name)) for name in (one, other))
+    surnames = surname_was_said(one, other.split()[-1]) or surname_was_said(other, one.split()[-1])
+    return surnames or SequenceMatcher(None, a, b).ratio() >= 0.7
+
+
+def _flat(text: str) -> str:
+    """Small letters, without accents."""
+    parts = unicodedata.normalize("NFKD", text.lower().replace("\u2019", "'"))
+    return "".join(c for c in parts if not unicodedata.combining(c))
+
+
+def _day_was_said(words: str, born: date) -> bool:
+    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+    month = rf"\b({MONTHS.split()[born.month - 1]}|0?{born.month})\b"
+    day = rf"\b(0?{born.day}(st|nd|rd|th)?|{NTH[born.day - 1]}|{_two_digits(born.day)})\b"
+    return bool(re.search(month, text) and re.search(day, text))

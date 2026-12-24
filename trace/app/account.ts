@@ -140,3 +140,71 @@ export function standing(p: Patient): { text: string; can: "invite" | "new link"
 }
 
 export const BOOKED_BY: Record<string, string> = { agent: "by the agent", desk: "at the desk" };
+
+// --- doctors and hours ---------------------------------------------------------------------------
+
+/** Times here are on the clinic's wall ("09:30:00"), days are 0 for Monday: a week has no date and no time zone. */
+export type Hours = { weekday: number; opens: string; closes: string };
+export type Doctor = { id: number; name: string; visit_minutes: number; seeing: boolean; hours: Hours[] };
+export type Special = {
+  id: number;
+  doctor_id: number | null;
+  first: string;
+  last: string;
+  closed: boolean;
+  opens: string | null;
+  closes: string | null;
+  why: string;
+};
+export type Setup = { doctors: Doctor[]; special: Special[]; outside: Booked[] };
+export type Opening = { doctor: string; starts_at: string; ends_at: string };
+
+export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/** "13:30:00" is 1:30 PM. */
+export function wallTime(t: string): string {
+  const [h, m] = t.split(":").map(Number);
+  return `${h % 12 || 12}${m ? `:${String(m).padStart(2, "0")}` : ""} ${h < 12 ? "AM" : "PM"}`;
+}
+
+const span = (opens: string, closes: string) => `${wallTime(opens)} to ${wallTime(closes)}`;
+
+/** A doctor's week in lines, with the days that are the same put together. */
+export function weekLines(hours: Hours[]): string[] {
+  const days = WEEKDAYS.map((name, weekday) => ({
+    name,
+    text: hours.filter((h) => h.weekday === weekday).map((h) => span(h.opens, h.closes)).join(" and "),
+  })).filter((d) => d.text);
+  const same = new Map<string, string[]>();
+  for (const { name, text } of days) same.set(text, [...(same.get(text) ?? []), name]);
+  return [...same].map(([text, names]) => `${listed(names)}: ${text}`);
+}
+
+function listed(names: string[]): string {
+  const at = names.map((n) => WEEKDAYS.indexOf(n));
+  const inARow = at.every((d, i) => i === 0 || d === at[i - 1] + 1);
+  if (names.length > 2 && inARow) return `${names[0]} to ${names.at(-1)}`;
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0];
+}
+
+const plainDate = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" });
+
+/** Days that are not like the others, in words. */
+export function different(s: Special, doctors: Doctor[]): string {
+  const who = s.doctor_id === null ? "Everyone" : (doctors.find((d) => d.id === s.doctor_id)?.name ?? "Somebody who has left");
+  const days = s.first === s.last ? on(s.first) : `${on(s.first)} to ${on(s.last)}`;
+  const times = s.opens && s.closes ? `, ${span(s.opens, s.closes)}` : "";
+  return `${who} ${s.closed ? "closed" : "open"} ${days}${times}${s.why ? ` (${s.why})` : ""}`;
+}
+
+const on = (iso: string) => plainDate.format(new Date(`${iso}T00:00:00Z`));
+
+/** What the agent can offer, a day at a time, and for each doctor. */
+export function offers(open: Opening[]): { day: string; doctors: { name: string; times: string[] }[] }[] {
+  const days = new Map<string, Map<string, string[]>>();
+  for (const o of [...open].sort((a, b) => a.starts_at.localeCompare(b.starts_at))) {
+    const doctors = days.get(day(o.starts_at)) ?? new Map<string, string[]>();
+    days.set(day(o.starts_at), doctors.set(o.doctor, [...(doctors.get(o.doctor) ?? []), time(o.starts_at)]));
+  }
+  return [...days].map(([d, doctors]) => ({ day: d, doctors: [...doctors].map(([name, times]) => ({ name, times })) }));
+}

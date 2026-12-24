@@ -4,13 +4,18 @@ It is an ear, not a mouth: its text is thrown away. The tools on offer change wi
 and their descriptions carry what it needs to know right now, such as the times on offer.
 """
 
+from collections.abc import AsyncIterator
 from datetime import datetime
+from typing import Any
 
+from openai.types.chat import ChatCompletionChunk
 from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
 from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.services.openai.llm import OpenAILLMService
 
 from core.desk import Desk
-from core.policy import State
+from core.policy import NEWCOMER, State
 from core.when import CLINIC_TZ, spoken
 
 INSTRUCTIONS = """\
@@ -22,11 +27,69 @@ You are never heard: any text you write is thrown away, and fixed lines are spok
   birth, a day or a yes.
 - Read numbers and dates the way they are spoken: "March fifth, nineteen eighty five" is 1985-03-05.
 - "Next Friday", "tomorrow" and so on are counted from today, {today}, in the clinic's time zone.
+- A hello is not a request. Until they say otherwise, they want a new appointment.
+- Somebody who is new here is looked up like anyone else, with identify_patient.
 - If the caller wants anything other than a new appointment, asks a medical question or asks for a
   person, use handoff.
 - If they sound like they need urgent medical help, use handoff with reason "emergency" at once. If they
   may be thinking of hurting themselves, use reason "crisis". When in doubt, do it.
 """
+
+
+class LanguageModel(OpenAILLMService):
+    """OpenAI's protocol, also the way Gemini speaks it.
+
+    Gemini does not number its tool calls. The framework takes a missing number for the start of another call, and
+    files an empty one before the real one. And Gemini signs its calls, which the framework throws away. It refuses a
+    conversation with an empty call or an unsigned one in it, or one that ends with a line of ours.
+    """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._attached: dict[
+            str, Any
+        ] = {}  # by the call's id. For one phone call: each has a LanguageModel of its own
+
+    async def get_chat_completions(self, context: LLMContext) -> Any:
+        return self._put_right(await super().get_chat_completions(context))
+
+    async def _put_right(self, stream: Any) -> AsyncIterator[ChatCompletionChunk]:
+        calls, chunks = 0, stream.__aiter__()
+        try:
+            async for chunk in chunks:
+                for choice in chunk.choices or []:
+                    for call in (choice.delta and choice.delta.tool_calls) or []:
+                        if call.index is None:
+                            call.index, calls = calls, calls + 1
+                        if call.id and (attached := (call.model_extra or {}).get("extra_content")):
+                            self._attached[call.id] = attached
+                yield chunk
+        finally:  # also when the caller cuts in: first the reading, then the connection, as the framework does
+            await chunks.aclose()
+            await stream.close()
+
+    def build_chat_completion_params(self, params_from_context: Any) -> dict[str, Any]:
+        params = super().build_chat_completion_params(params_from_context)
+        said = [self._signed(m) for m in params["messages"]]
+        answered = len(said)
+        while (
+            answered
+            and said[answered - 1]["role"] == "assistant"
+            and not said[answered - 1].get("tool_calls")
+        ):
+            answered -= 1  # a line that nobody has answered yet says nothing about what the caller wants
+        params["messages"] = said[:answered] if any(m["role"] != "system" for m in said[:answered]) else said
+        return params
+
+    def _signed(self, message: Any) -> Any:
+        """A copy: what we remember of the call stays as it was."""
+        if not any(c["id"] in self._attached for c in message.get("tool_calls") or []):
+            return message
+        calls = [
+            c | {"extra_content": self._attached[c["id"]]} if c["id"] in self._attached else c
+            for c in message["tool_calls"]
+        ]
+        return message | {"tool_calls": calls}
 
 
 def instructions(now: datetime) -> str:
@@ -35,7 +98,7 @@ def instructions(now: datetime) -> str:
 
 def tools_for(desk: Desk) -> ToolsSchema:
     policy = desk.policy
-    decided = policy.over or policy.state in (State.AGREED, State.WRITING)
+    decided = policy.over or policy.state in (State.AGREED, State.WRITING, *NEWCOMER)
     tools = [_handoff(decided)]
     if policy.state is State.IDENTIFY:
         tools.append(_identify())
@@ -71,7 +134,8 @@ def _find(desk: Desk) -> FunctionSchema:
     names = [d.name for d in desk.doctors]
     return FunctionSchema(
         name="find_slots",
-        description="Search for open times. Also use it when they want something other than what was offered.",
+        description="Search for open times. Also use it when they want something other than what was offered. If they "
+        "have said neither a doctor nor a day, pass null for doctor, day_from and day_to, and they will be asked.",
         properties={
             "doctor": {
                 "type": ["string", "null"],

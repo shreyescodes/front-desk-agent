@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { born, byDay, callBack, canCancel, ended, linkFor, standing, tokenFrom, when, why, type Booked, type MyCall, type Patient } from "./account.ts";
+import {
+  born, byDay, callBack, canCancel, different, ended, linkFor, offers, standing, tokenFrom, wallTime, weekLines, when, why,
+  type Booked, type Doctor, type MyCall, type Patient, type Special,
+} from "./account.ts";
 
 const TEN = "2027-01-12T15:00:00+00:00"; // 10 AM at the clinic
 const call = (more: Partial<MyCall>): MyCall => ({ id: "c", started_at: TEN, ended_at: TEN, outcome: null, conversation: [], ...more });
@@ -60,4 +63,37 @@ test("where a patient's account stands", () => {
   const account = { id: "x", role: "patient" as const, email: "a@b.example", patient_id: 1, made_at: TEN, disabled_at: null, locked_until: null, last_signed_in: null };
   assert.equal(standing({ ...p, account }).text, "Has an account (a@b.example)");
   assert.equal(standing({ ...p, account: { ...account, disabled_at: TEN } }).text, "Account turned off");
+});
+
+test("a time on the clinic's wall is read as written, with no time zone in between", () => {
+  assert.deepEqual(["00:00:00", "09:00:00", "12:00:00", "13:30:00"].map(wallTime), ["12 AM", "9 AM", "12 PM", "1:30 PM"]);
+});
+
+test("a week puts the days that are the same together, and leaves out the days with no hours", () => {
+  const nine = (weekday: number) => ({ weekday, opens: "09:00:00", closes: "12:00:00" });
+  assert.deepEqual(weekLines([0, 1, 2].map(nine)), ["Monday to Wednesday: 9 AM to 12 PM"]);
+  assert.deepEqual(weekLines([nine(0), nine(2), { weekday: 2, opens: "13:00:00", closes: "17:00:00" }, nine(4)]), [
+    "Monday and Friday: 9 AM to 12 PM",
+    "Wednesday: 9 AM to 12 PM and 1 PM to 5 PM",
+  ]);
+  assert.deepEqual(weekLines([]), []);
+});
+
+test("a day that is different says who, when and why", () => {
+  const doctors = [{ id: 1, name: "Dr. Patel", visit_minutes: 30, seeing: true, hours: [] }] satisfies Doctor[];
+  const s: Special = { id: 1, doctor_id: null, first: "2027-01-01", last: "2027-01-01", closed: true, opens: null, closes: null, why: "New Year" };
+  assert.equal(different(s, doctors), "Everyone closed Fri, Jan 1, 2027 (New Year)");
+  assert.equal(
+    different({ ...s, doctor_id: 1, last: "2027-01-02", closed: false, opens: "10:00:00", closes: "14:00:00", why: "" }, doctors),
+    "Dr. Patel open Fri, Jan 1, 2027 to Sat, Jan 2, 2027, 10 AM to 2 PM",
+  );
+});
+
+test("what the agent can offer is in order, by day and then by doctor", () => {
+  const at = (doctor: string, starts_at: string) => ({ doctor, starts_at, ends_at: starts_at });
+  assert.deepEqual(offers([at("Dr. Lee", "2027-01-12T15:30:00+00:00"), at("Dr. Patel", TEN), at("Dr. Lee", TEN), at("Dr. Lee", "2027-01-13T15:00:00+00:00")]), [
+    { day: "Tuesday, January 12", doctors: [{ name: "Dr. Patel", times: ["10 AM"] }, { name: "Dr. Lee", times: ["10 AM", "10:30 AM"] }] },
+    { day: "Wednesday, January 13", doctors: [{ name: "Dr. Lee", times: ["10 AM"] }] },
+  ]);
+  assert.deepEqual(offers([]), []);
 });

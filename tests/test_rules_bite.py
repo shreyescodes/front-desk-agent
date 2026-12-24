@@ -28,6 +28,7 @@ _write = Bookings._write
 _tool = Desk.tool
 _answered, _wrote = Policy.answered, Policy.wrote
 _started, _said = Desk.caller_started, Desk.caller_said
+_details, _jobs = Policy.details_answered, Desk._jobs
 
 
 async def nothing(*_: Any) -> None:
@@ -152,6 +153,22 @@ def both_of(*removals: Callable[[Patch], None]) -> Callable[[Patch], None]:
     return remove
 
 
+def heard_or_not(m: Patch) -> None:
+    def answered(self: Policy, words: str, wrong: bool = False) -> str | None:
+        self.details_heard = True
+        return _details(self, words, wrong)
+
+    m.setattr(Policy, "details_answered", answered)
+
+
+def forget_the_record(m: Patch) -> None:
+    def jobs(self: Desk) -> list[tuple[str, str | None]]:
+        self.policy.made, self.policy.may_be_made = None, False
+        return _jobs(self)
+
+    m.setattr(Desk, "_jobs", jobs)
+
+
 REMOVALS: dict[str, tuple[Callable[[Patch], None], str]] = {
     "treat silence as booked": (silence_means(Result.BOOKED), "CLAIM"),
     "treat silence as a clean no": (silence_means(Result.TAKEN), "R4"),
@@ -196,6 +213,32 @@ REMOVALS: dict[str, tuple[Callable[[Patch], None], str]] = {
     "do not look for good news nobody heard": (lambda m: m.setattr(Reconciler, "_tell", nothing), "BELIEF"),
     "let someone book again who does not know": (only_unsettled_people_wait, "R6"),
     "drop the emergency check": (lambda m: m.setattr(desk_module, "urgent", lambda _: None), "R8"),
+    "write down a name that the caller did not say": (
+        lambda m: m.setattr(desk_module, "said_exactly", lambda *_: True),
+        "R2",
+    ),
+    "register somebody who may be there already": (
+        lambda m: m.setattr(desk_module, "may_be_the_same", lambda *_: False),
+        "TWICE",
+    ),
+    "take a yes to details they have not heard": (heard_or_not, "DETAILS"),
+    "forget a record that they did not agree to": (forget_the_record, "RECORD"),
+    "ask who they are for as long as the halves keep changing": (
+        lambda m: m.setattr(policy_module, "MAX_WHO_ASKS", 10**6),
+        "LOOP",
+    ),
+    "search for a day that only the model thought of": (
+        lambda m: m.setattr(desk_module, "only_who", lambda *_: False),
+        "GUESS",
+    ),
+    "take a yes with another phone number in it for a yes": (
+        lambda m: m.setattr(desk_module.Desk, "_wrong_number", lambda *_: False),
+        "NUMBER",
+    ),
+    "hand off somebody who has only said hello": (
+        lambda m: m.setattr(desk_module, "only_hello", lambda _: False),
+        "HELLO",
+    ),
     "allow a second attempt, no database guard": (
         both_of(try_again_after_unknown, no_database_guard),
         "R5",

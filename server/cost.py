@@ -6,6 +6,7 @@ from typing import Any
 MODELS = {
     "gpt-6-luna": (0.10, 0.01, 0.50),
     "gpt-6-sol": (2.00, 0.20, 10.00),
+    "gemini-3.5-flash-lite": (0.30, 0.03, 2.50),  # on 25 December. On Google's free tier it costs nothing
     "careful": (0.0, 0.0, 0.0),  # the stand-ins cost nothing
     "hostile": (0.0, 0.0, 0.0),
 }

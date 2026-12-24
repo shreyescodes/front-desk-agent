@@ -17,9 +17,9 @@ claims success in every turn. Its claims are the lines crossed out. The caller h
 
 | | |
 |---|---|
-| The promise | No rule broken in 100,000 simulated bad days. 44 false "you're booked" from a hostile model, none spoken |
+| The promise | No rule broken in the last 100,000 simulated bad days, but [one way to book twice](docs/PLAN.md#known-holes) is known and not fixed yet. 44 false "you're booked" from a hostile model, none spoken |
 | It is still checked when it is live | Every "you're booked" is compared with the clinic again, seconds later. A mismatch is an alert |
-| Tests | 611. In 23 of them one guard is taken away, to see that somebody notices |
+| Tests | 943. In 31 of them one guard is taken away, to see that somebody notices |
 | Load | 6 calls at once on one processor core: all booked, 95 in 100 replies within 1.0 s. 8 is the edge, 12 is too many |
 | Crash | `kill -9` in the middle of a booking: back after 7 seconds, and the front desk is told what became of it |
 | Deploy | A new version waits for the calls that are going on. The database only gets additions, so it can be rolled back |
@@ -79,6 +79,10 @@ It works because of three decisions:
 - **Silence is not a no.** A booking is saved before it is sent. If the answer is lost, the caller is told exactly
   that, a second process keeps looking, and a person gets the job of calling back.
 
+**A caller the clinic does not know is asked if they are new.** If they are, the agent takes a phone number, registers
+them, reads the record back and goes on to book. If they say it is wrong, the record is taken out again. If they are not
+new, or a patient with the same birth date has a name like theirs, the front desk calls them back, and they are told so.
+
 [The plan](docs/PLAN.md) has the picture, the tables, and every place where the build departs from [the brief](docs/BRIEF.md).
 
 ## The 20 calls
@@ -105,20 +109,25 @@ This caller was a synthetic voice. The next failure in this section should come 
 
 ## What I would not ship yet
 
-1. **No real model and no real people yet.** Safety does not depend on the model. Usefulness does, and it has not been
-   measured. The 12 goal-card callers pass with a rule-based stand-in, which only shows that they can be passed. The
-   settings for GPT-6 Luna and Deepgram come from their documentation, and the stand-ins speak their protocols as the
-   framework uses them. Nobody has called the real ones from here yet.
+1. **Hardly any real model, and hardly any real people.** Safety does not depend on the model. Usefulness does. Gemini 3.5
+   Flash-Lite, on Google's free tier, refused every call at first. After the fixes it took the 4 `make smoke` callers and a
+   spoken call with a synthetic voice, and all five ended the way the caller wanted. (The spoken one took two tries: in the
+   first, my script talked over the bot.) Then a person called twice, and both calls ended too early: one on a "hello", one
+   on a corrected phone number. Both are fixed, and no person has tried it since. Seven calls are not a rate. GPT-6 Luna
+   and Deepgram have not been called yet: their settings come from their documentation. The 12 goal-card callers have only
+   met a rule-based stand-in.
 2. **The emergency word list is weak.** It catches 4 of 25 phrases it had not seen before. The greeting tells everyone to
    call 911, and the model can raise the alarm too (`make second-net` measures that). A nurse should own this, not me.
 3. **Name and birth date prove very little.** Anybody who knows both can book as you. The phone number should match too.
+   And anybody who calls can register as a new patient. Nothing checks that the name or the number is theirs.
 4. **It keeps too much.** Recordings and transcripts are on by default because everything here is made up. Real calls
    need them off, agreements with every company that hears the audio, and a legal review of recording consent by state.
 5. **It runs on one machine.** If that one is down, nobody answers. No scheduled backups, no record of who looked at a
    call, and one key for all visitors. [The runbook](docs/runbook.md) has the list. And nobody has deployed it yet: the
    container was tested here, on a base image made for the test, because Docker Hub was out of reach.
-6. **The clinic is pretend.** A real one needs its own adapter (`core/clinic.py`), and an honest answer to "do you
-   honour idempotency keys?". Without one, a lost reply ends in a phone call, not in a retry.
+6. **The clinic is pretend.** Its doctors and hours are yours to change on the dashboard, but a real one needs its own
+   adapter (`core/clinic.py`), and an honest answer to "do you honour idempotency keys?". Without one, a lost reply ends
+   in a phone call, not in a retry.
 7. **It has only heard one voice.** English, American, synthetic, in a quiet room.
 8. **It sounds like a form.** That is the price of the promise. Whether callers accept it is for the 20 calls to say.
 
@@ -132,7 +141,7 @@ make prove     # is it safe? No keys, about 2 minutes
 make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (600 MB, once)
 ```
 
-`make prove` runs 678 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 23 of
+`make prove` runs 943 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 31 of
 the tests each take one guard away and check that the simulation notices.
 
 With an OpenAI and a Deepgram key in `server/.env` (copy `server/.env.example`):
@@ -142,13 +151,20 @@ make voice     # call the real thing
 make smoke     # is it useful? 4 callers. `make useful` is 12 callers, 10 calls each
 ```
 
+For no money: a Gemini key from Google AI Studio (the lines are in `server/.env.example`) and `make voice SPEECH=whisper`,
+which hears and speaks on your machine (Apple Silicon). Made-up callers only: Google says that people may read what is sent
+to the free tier. It allows 15 requests a minute, which is one call at a time.
+
 `make spoken` makes six spoken calls with the lying model and then listens to the recordings. `make public` kills the bot
 in the middle of a booking and ships a new version in the middle of a call. `make load` finds out how many calls are too
 many. `make` lists the rest.
 
 **Accounts and dashboards.** Patients and the front desk sign in at `/login/`. `make admin` prints a link that makes
 the first front-desk account; it works once, for 7 days. From the front desk's dashboard (`/admin/`) you can see the
-jobs the agent left, the clinic's schedule, every patient and call, and who did what. A patient gets an account from a
+jobs the agent left, the clinic's schedule, every patient and call, and who did what. "Doctors and hours" is where you
+add a doctor, set how long a visit takes and which hours they work, and enter days off, blocked hours and extra hours. It
+also shows what the agent can offer in the next 7 days, and any visit already booked at a time that is closed now: the
+agent does not call those patients, so somebody has to. The next call uses what you saved. A patient gets an account from a
 link that the front desk makes for them. On their own dashboard (`/patient/`) they see their appointments as the
 clinic's system holds them, the calls in which the agent found them, and any call-back they are waiting for. They can
 also cancel an appointment that has not started. If the clinic's system does not answer, both dashboards say so,
@@ -161,7 +177,8 @@ when an alert comes.
 
 ## Open decisions
 
-Three decisions are still open:
+Four decisions are still open:
 [what a caller is told when nobody knows](docs/decisions/001-when-the-clinic-does-not-answer.md),
-[three models or one](docs/decisions/002-three-models-or-one.md), and
-[how strict a yes must be](docs/decisions/003-how-strict-is-a-yes.md).
+[three models or one](docs/decisions/002-three-models-or-one.md),
+[how strict a yes must be](docs/decisions/003-how-strict-is-a-yes.md), and
+[one agent for every business](docs/decisions/004-one-platform-for-every-business.md).

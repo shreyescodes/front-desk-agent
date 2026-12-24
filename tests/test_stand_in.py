@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from evals.stand_in import birth_date_in, careful
+from evals.stand_in import birth_date_in, careful, name_in
 
 DAY_FIRST = [
     "17 March 1987",
@@ -64,3 +64,42 @@ def test_a_caller_who_gives_the_date_on_its_own_line() -> None:
         "identify_patient",
         {"full_name": "Annika Rj", "date_of_birth": "1987-03-17"},
     )
+
+
+# What was said, turn by turn, the way the speech model wrote it down in real calls. The people are made up. Each of
+# these left the caller without a name, or with the wrong one.
+NAMES = [
+    (["Hi, this is Maria Lopez, March 5th, 1985."], "Maria Lopez"),
+    (["Suresh Agde 17th March 1987."], "Suresh Agde"),
+    (["yes I am there so I am Suresh uh suresh hegde uh 17th march 1987"], "Suresh Hegde"),
+    (["my name is suresh hegde"], "Suresh Hegde"),
+    (["Hi, I am...", "Suresh.", "Hegde. My date of birth is... October"], "Suresh Hegde"),
+    (["I am Suresh. I am, you know. uh 17th March. 1987.", "Hegde."], "Suresh Hegde"),
+    (["Suresh Agde", "17th March 1987", "Suraj Hegde."], "Suraj Hegde"),  # they put it right
+    (["This is Anika R J."], "Anika R J"),
+    (["It's James O'Brien, born June second"], "James O'Brien"),
+]
+NO_NAME = [
+    ["Hello?"],
+    ["Hi, I'd like to book an appointment."],
+    ["I'm a new patient."],
+    ["Yes please."],
+    ["17th March 1987"],
+    ["I'm calling about a visit on Tuesday"],
+    ["Suresh."],  # half of one
+    ["It's my first time."],
+    [],
+]
+
+
+@pytest.mark.parametrize(("said", "name"), [*NAMES, *((said, None) for said in NO_NAME)])
+def test_a_name_the_way_it_is_heard(said: list[str], name: str | None) -> None:
+    assert name_in(said) == name
+
+
+def test_any_doctor_that_the_clinic_has() -> None:
+    """The front desk can hire people. The request says who there is."""
+    asked = {"properties": {"doctor": {"enum": ["Dr. Patel", "Dr. Ana Rao", "any", None]}}}
+    tool = {"name": "find_slots", "parameters": asked}
+    _, args = careful(["Dr. Rao tomorrow please"], {"find_slots": tool, "handoff": {}}, date(2027, 1, 11))
+    assert (args["doctor"], args["day_from"]) == ("Dr. Ana Rao", "2027-01-12")

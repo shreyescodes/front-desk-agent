@@ -27,7 +27,6 @@ from pipecat.processors.aggregators.llm_response_universal import (
 from pipecat.processors.audio.audio_buffer_processor import AudioBufferProcessor
 from pipecat.runner.types import RunnerArguments
 from pipecat.runner.utils import create_transport
-from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.workers.runner import WorkerRunner
 
 from core.booking import Bookings
@@ -36,7 +35,7 @@ from core.desk import Desk
 from core.when import Clock
 from server import config
 from server.cost import dollars
-from server.model import instructions, tools_for
+from server.model import LanguageModel, instructions, tools_for
 from server.phone import Ear, Gate, Meter, Mouth, let_alarms_through, quiet_logs, tool_handler
 from server.records import Records
 from server.speech import ears_and_voice, ready_ears, share_small_models, talking_speed
@@ -83,12 +82,12 @@ async def bot(args: RunnerArguments) -> None:
     )  # fmt: skip
     mouth.desk = desk
 
-    settings = OpenAILLMService.Settings(
+    settings = LanguageModel.Settings(
         model=config.MODEL,
         system_instruction=instructions(office.clock.now()),
         extra={"reasoning_effort": config.REASONING} if config.REASONING else {},
     )
-    model = OpenAILLMService(
+    model = LanguageModel(
         api_key=os.getenv("OPENAI_API_KEY", "none"),
         base_url=os.getenv("OPENAI_BASE_URL") or None,
         settings=settings,

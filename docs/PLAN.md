@@ -108,12 +108,20 @@ Appointments are not here. They live in the clinic's system, which is a differen
 | Replay a fix 20 times before and after | 10 times | Half a minute each, and 0 of 10 against 10 of 10 leaves no doubt |
 | R8: a list of emergency words | Also a 911 line in the greeting, and the model can raise the alarm | The list caught 4 of 25 phrases that it had not seen |
 | Patient search | `POST /patients/search`, not a GET | A GET puts the date of birth in every access log |
-
+| R7: two misses is a handoff. New patients get a polite handoff | After two misses it asks if they are new. If so it asks for a phone number, registers them on the call, reads the record back, and goes on to book. A no takes the record out again. Somebody who says they are not new is told the front desk will call back, and why | A caller who was not found heard "let me pass you to the front desk", and then the line went dead. Asked for after the brief |
+| Nothing about who may be registered | Only a name that is one run of the caller's own words, with a whole birth date, all from this call. A name like that of a patient with the same birth date is not registered: the front desk gets the job | A model could make up a patient, and a misheard surname would give a patient a second record |
+| Or is handed to a human | Every handoff says that the front desk will call back, and leaves a job that says why | Nobody is put through, so "let me pass you to the front desk" promised what never happened |
+| Not in the brief | At most 5 questions for a name and birth date in one call, however the halves come and go | A name, then a birth date, to a model that forgot the name, looked like progress every time |
 | The page is a demo tool on one machine | It has a door, limits, and a clinic for each visitor to break | A link in a CV is opened by strangers |
 | Not in the brief | A dashboard for patients and one for the front desk, with accounts | Asked for after the brief. What happens after a call is handed over has to be seen somewhere |
+| Fixed doctors and opening hours | The front desk changes them on its dashboard: doctors, length of a visit, weekly hours, days off, extra hours. They are kept in the clinic's system, and the agent asks for them on every call | Asked for after the brief. A booking for a time that has closed since is refused by the clinic, so the promise does not depend on the bot being up to date |
 
 ## Known holes
 
+- **The same visit can be booked twice.** We look for the booking before sending it. If the clinic is down for that look
+  and up again a moment later, "could not look" is taken as "not there", and it is sent. It takes two calls at once from
+  one patient for the same time, and a clinic that allows overbooking. 100,000 simulated days found it once; after the
+  simulation changed, the next 100,000 did not. It is `Bookings._write` in `core/booking.py`, and it is not fixed.
 - If our own database is away when a call begins, and the bot dies before it is back, nobody finds out about that call.
 - After 15 minutes without a trace of a booking the front desk is told to check the schedule and book by hand. A clinic
   that commits even later than that ends up with two, unless they do check.
@@ -121,7 +129,15 @@ Appointments are not here. They live in the clinic's system, which is a differen
   second half of "you're booked with...", we think that they heard it.
 - "He can't breathe" silences what is being said at once, but the line about 911 still has to be made. That takes about
   a second with the local voice.
-
+- R6 goes by the patient's record. Somebody with an unsettled booking who registers again with another birth date is
+  another patient, and can start a second one.
+- Two calls at the same moment from the same new person can make two records. Each looks for a namesake before the other
+  has written.
+- A name is registered as the speech to text spelled it. The caller hears it read back, and "Hegde" and "Hegday" sound
+  the same. The front desk can see the patient list, but cannot yet correct a name there.
+- A wrong phone number can be put right on the call, twice. A wrong name or birth date cannot: the front desk calls back.
+- When hours are closed, the visits already booked in them stay. The dashboard lists them for somebody to call. Nobody
+  is told automatically.
 - Nothing sends an email. The front desk copies an invite link and gives it to the patient themselves.
 - Sign-in is limited per account, not per address: five wrong passwords lock that account for 15 minutes, so anybody who
   knows an email can keep its owner out. Trying one password on many accounts is not slowed down at all.
@@ -132,7 +148,10 @@ Appointments are not here. They live in the clinic's system, which is a differen
 
 ## Risks, in order
 
-1. **A real model and real people.** Neither has been near this yet. Everything so far used stand-ins and synthetic voices.
+1. **A real model and real people.** A real model (Gemini, free tier) has taken five calls, from simulated callers and a
+   synthetic voice. It refused every call until three things about its protocol were put right (`server/model.py`), and it
+   made up a day that nobody had asked for (`only_who` in `core/words.py`). The next model will have its own. The first two calls by a person both ended too early: one because the model
+   called "hello" a request for something else, one because a corrected phone number ended the call.
 2. **Turn-taking.** Every bug that spoken calls found was about time: a breath, a cough, half a second. Expect more.
 3. **Consent is too strict.** Every extra "is that a yes or a no?" annoys someone. Decision 3 is about this.
 4. **It sounds like a form.** Fixed lines are the price of the promise. Decision 2 is about this.

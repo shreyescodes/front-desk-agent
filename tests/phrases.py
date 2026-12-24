@@ -4,6 +4,8 @@ One person wrote both, so a perfect score here shows nothing has regressed. It d
 are complete. Real calls will add to them: when one is missed, add it here first.
 """
 
+from datetime import date
+
 READ_BACK = "That's Dr. Patel, Tuesday, January 12 at 10 AM, for Maria Lopez."
 
 AGREES = [
@@ -448,4 +450,227 @@ IDENTITY = [
     ("Born March 5th, 1985", "Lopez", 1985, False),
     ("This is John Smith, March 5th, 1985", "Lopez", 1985, False),
     ("Maria Lopez, March 5th, 1958", "Lopez", 1985, False),
+]
+
+# Said before we have looked them up. Only a plain "I'm new" ends the search: the front desk registers new patients,
+# and we cannot. Anything less is looked up as usual, and a new patient is asked after two misses anyway.
+SAYS_NEW = [
+    "I'm a new patient.",
+    "Hi, I'm new. I'd like to register.",
+    "I am a new patient and I need an appointment.",
+    "I'd like to register as a new patient.",
+    "I've never been to the clinic before. I'd like to become a patient.",
+    "This is my first visit, I'm a new patient.",
+]
+DOES_NOT_SAY_NEW = [
+    "I'm not a new patient.",
+    "I'm already a patient there.",
+    "I need a new appointment.",
+    "I'd like to make a new booking with Dr. Patel.",
+    "This is Maria Lopez, March 5th, 1985.",
+    "I'm an existing patient, I'm not new.",
+    "I have a new address.",
+    "I've been a patient for years.",
+    "No, I'm not new.",
+]
+
+# The answer to "Are you a new patient who would like to register?". A yes and a no each end the call with a
+# promise of a call back, so whatever is neither is asked once more.
+WANTS_TO_REGISTER = [
+    "Yes.",
+    "Yes please.",
+    "Yeah, I'm new.",
+    "Sure.",
+    "Yes, I'd like to register.",
+    "I'm new, yes.",
+    "Yes, I've never been there.",
+    "Uh, yeah.",
+]
+IS_A_PATIENT = [
+    "No.",
+    "No, I'm already a patient.",
+    "Nope.",
+    "No, I've been coming for years.",
+    "I'm an existing patient.",
+    "Uh uh.",
+    "No, I'm not new.",
+    "No, I'm a patient of Dr. Patel.",
+    "I'm not a new patient.",
+    "Yes, I'm already a patient.",  # they heard "are you a patient?"
+]
+CANNOT_TELL = [
+    "What?",
+    "Sorry, can you say that again?",
+    "I don't know.",
+    "Maybe.",
+    "Um.",
+    "",
+    "This is Maria Lopez, March 5th, 1985.",
+    "Can I just book an appointment?",
+    "Yeah, nah.",
+    "I'm not sure.",
+    "I have no idea.",
+]
+
+# Said when we ask for a phone number. The digits come from the caller's words, never from the model.
+PHONE_NUMBERS = [
+    ("My number is 555 013 4221.", "5550134221"),
+    ("It's 9845067890.", "9845067890"),
+    ("nine eight four five zero six seven eight nine zero", "9845067890"),
+    ("Plus 91 98450 67890", "919845067890"),
+    ("Five five five, oh one three four, two two one one.", "55501342211"),
+    ("double five five, zero one three four, two two one one", "55501342211"),
+    ("(984) 506-7890", "9845067890"),
+    ("+91 98450 67890", "919845067890"),
+    ("98450 67890, plus nine one", "919845067890"),  # the country code last
+    ("That's the area code. And 984 506 789 0.", "9845067890"),
+    ("Sorry, it is 984. five zero six seven eight and 9 Zero.", "9845067890"),
+]
+NO_PHONE_NUMBER = [  # or only a piece of one: people stop for breath halfway, and half a number reaches nobody
+    "It's 555-0134.",
+    "nine eight four five zero six",
+    "I don't have one.",
+    "What?",
+    "Five five five.",
+    "My date of birth is 17th March 1987.",
+    "Can you call me tomorrow?",
+    "984 506 789 plus 9 1",  # nine digits and a country code are not eleven digits
+    "Plus 91 984 506 789",
+    "",
+]
+
+# Said after we read back a new patient's details: right, wrong, or neither. Wrong wins, whatever else they say.
+RIGHT = ["Yes.", "Yes, that's right.", "Yeah, correct.", "That's correct.", "Perfect.", "Yes please."]
+WRONG = [
+    "No.",
+    "No, the name is wrong.",
+    "Yes, but it's Hegde, not Agde.",
+    "That's wrong.",
+    "Nope, my birthday is the 26th.",
+    "Not quite.",
+]
+# Wrong, and it is the phone number. That can be put right on the call. A name or a birth date goes to the front desk.
+WRONG_NUMBER = [
+    "No, the number is wrong.",
+    "No, that's not my number.",
+    "The phone number is wrong.",
+    "No, one digit is wrong.",
+    "No, it's 984.",
+    "No, nine eight four...",
+]
+NOT_THE_NUMBER = [
+    *WRONG,
+    "No, I was born in 1985.",
+    "No, March fifth, nineteen eighty five.",
+    "Yes, that's my number.",
+]
+RIGHT_OR_WRONG = ["What?", "Um.", "", "Can you repeat that?", "Hmm, let me think."]
+
+# What the caller said, the full name and birth date the model gave, and whether we may register them as that. A
+# registration writes the name down as it was heard, so every part of it has to have been heard.
+AS_THEY_SAID = [
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 3, 17), True),
+    ("suresh agde. My date of birth is March 17, 1987", "Suresh Agde", date(1987, 3, 17), True),
+    ("James O'Brien, June second two thousand and one", "James O'Brien", date(2001, 6, 2), True),
+    ("Priya Raman, twenty first of July nineteen ninety", "Priya Raman", date(1990, 7, 21), True),
+    ("Suresh Agde, 17/03/1987", "Suresh Agde", date(1987, 3, 17), True),
+    # over two turns, spelled out, and with initials
+    ("I'm Suresh. Agde. 17th March 1987.", "Suresh Agde", date(1987, 3, 17), True),
+    ("Suresh, H-E-G-D-E, March seventeenth, 1987.", "Suresh Hegde", date(1987, 3, 17), True),
+    ("Anika RJ. 17 March 1987", "Anika R J", date(1987, 3, 17), True),
+    # the model "corrected" what was heard, or put its own words in
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Hegde", date(1987, 3, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde you are all booked", date(1987, 3, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 3, 18), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1988, 3, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 4, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Agde Suresh", date(1987, 3, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde!!! 911", date(1987, 3, 17), False),
+    ("This is Suresh, 17th March 1987.", "Suresh", date(1987, 3, 17), False),  # half a name
+    ("Hello, I'd like an appointment.", "Suresh Agde", date(1987, 3, 17), False),
+]
+
+# Two names with one birth date: may they be the same person, one of them misheard? Then a person has to look.
+MAY_BE_THE_SAME = [
+    ("Suresh Agde", "Suresh Hegde"),
+    ("Annika Rj", "Anika R J"),
+    ("Maria Lopes", "Maria Lopez"),
+    ("Mario Lopez", "Maria Lopez"),
+]
+SURELY_NOT = [("Suresh Hegde", "Maria Lopez"), ("Wei Chen", "Priya Raman"), ("Nobody Atall", "Maria Lopez")]
+
+# Everything they have said so far, and whether it is only who they are. Then a day or a doctor that the model asks for
+# is its own idea. Any other word may be a wish, and is the model's to understand.
+SURESH, MARIA_L = ("Suresh Hegde", date(1987, 3, 17)), ("Maria Lopez", date(1985, 3, 5))
+ONLY_WHO = [
+    ("Hi, this is Suresh Hegde, born March 17th, 1987.", *SURESH),
+    ("My name is Suresh Hegde and I was born on the seventeenth of March nineteen eighty seven", *SURESH),
+    ("Good morning. Suresh Hegde. 17/03/1987.", *SURESH),
+    ("Suresh. H-E-G-D-E. Yes. My date of birth is 17 March 87", *SURESH),
+    ("Hello, I'd like to book an appointment. This is Maria Lopes, 5th March 1985.", *MARIA_L),
+    ("I'm a new patient. Maria Lopez, March fifth, nineteen eighty five. Yes please.", *MARIA_L),
+    # asked to say it once more, and then to say whether it is right
+    ("Suresh Hegde, 17 March 1987. Suresh Hegde, 17 March 1987.", *SURESH),
+    (
+        "Suresh Hegde. 17 March 87. It's Suresh Hegde, the seventeenth of March nineteen eighty seven.",
+        *SURESH,
+    ),
+    ("Suresh Hegde, 17 March 1987. Yes. Yes, that's right.", *SURESH),
+    ("Suresh Hegde, 17 March 1987. Yeah, go ahead. That is right, thank you.", *SURESH),
+    ("This is Anika RJ, 2 June 2001.", "Anika R J", date(2001, 6, 2)),
+    ("James O'Brien, June second two thousand and one", "James O'Brien", date(2001, 6, 2)),
+]
+MORE_THAN_WHO = [
+    ("This is Suresh Hegde, 17 March 1987, tomorrow morning if you can.", *SURESH),
+    ("Suresh Hegde, 17 March 1987. Can I see Dr. Shah?", *SURESH),
+    ("Suresh Hegde, 17 March 1987. In the morning.", *SURESH),
+    (
+        "Suresh Hegde, 17 March 1987. The 17th please.",
+        *SURESH,
+    ),  # said twice: once for the birthday, once for the visit
+    ("Suresh Hegde, 17 March 1987, at ten.", *SURESH),
+    ("Suresh Hegde, 17 March 1987. As soon as possible.", *SURESH),
+    ("Suresh Hegde, 17 March 1987. I need to cancel my appointment.", *SURESH),
+    ("Maria Lopez, 5 March 1985. It's for my son.", *MARIA_L),
+    ("Maria Lopez, 5 March 1985. Can I talk to somebody?", *MARIA_L),
+    # a number that is also in the birth date
+    ("Suresh Hegde, 17 March 1987. Sorry, 17 March 1987. On the 17th.", *SURESH),
+    ("Suresh Hegde, 17 March 1987, at three.", *SURESH),
+    ("Suresh Hegde, seventeenth of March nineteen eighty seven, at seven", *SURESH),
+    ("Maria Lopez, 5 March 1985, for two people", *MARIA_L),
+    ("Maria Lopez, 5 March 1985. Yes, that's right, on Monday.", *MARIA_L),
+]
+
+# --- Nothing but a hello -------------------------------------------------------------------------
+# A real caller said "Hello!" over the greeting. The model called it "not a booking", and that was the end of the call.
+
+ONLY_HELLO = [
+    "Hello!",
+    "Hello?",
+    "Hi.",
+    "Um, hi there.",
+    "Good morning.",
+    "Hello, good evening.",
+    "Hey, hello?",
+    "Yes, hello?",
+    "Hello, hello.",
+    "Namaste.",
+    "Hello, can you hear me?",
+    "Hello? Is anybody there?",
+    "Are you there?",
+]
+MORE_THAN_HELLO = [
+    "Hello, can I talk to somebody?",
+    "Hi, is this a real person?",
+    "Is there a person there?",
+    "Good morning, I need to cancel.",
+    "Hi, what are your hours?",
+    "Hello, operator.",
+    "Hello, it's about my results.",
+    "Hello, can you help me?",
+    "Tomorrow morning.",
+    "Yes.",
+    "Okay.",
+    "Um.",
+    "",
 ]

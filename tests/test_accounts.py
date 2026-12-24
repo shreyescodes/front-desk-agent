@@ -535,3 +535,61 @@ def test_the_audit_says_who_looked_at_what_by_id_and_never_an_email_or_a_name(of
     for action, target in rows:
         for secret in (who["email"], who["last_name"], "1990-03-04", "555-0199", "@"):
             assert secret not in action and secret not in target
+
+
+# --- who works when ------------------------------------------------------------------------------
+
+
+def test_the_front_desk_hires_somebody_and_the_agent_can_offer_them(office: None) -> None:
+    desk = staff()
+    name = f"Dr. {uuid.uuid4().hex[:8].title()}"
+    made = (
+        desk.post("/api/admin/setup/doctors", json={"name": name, "visit_minutes": 60})
+        .raise_for_status()
+        .json()
+    )
+    offered = (
+        desk.get("/api/admin/openings", params={"days": 7, "doctor_id": made["id"]}).raise_for_status().json()
+    )
+    assert offered == []  # no hours yet
+    week = [{"weekday": d, "opens": "09:00", "closes": "11:00"} for d in range(7)]
+    now = {"name": name, "visit_minutes": 60, "seeing": True, "hours": week}
+    desk.put(f"/api/admin/setup/doctors/{made['id']}", json=now).raise_for_status()
+    offered = (
+        desk.get("/api/admin/openings", params={"days": 7, "doctor_id": made["id"]}).raise_for_status().json()
+    )
+    assert {s["doctor"] for s in offered} == {name} and len(offered) >= 12
+    today = datetime.now(UTC).date()
+    off = {
+        "doctor_id": made["id"],
+        "first": str(today - timedelta(days=1)),
+        "last": str(today + timedelta(days=30)),
+    }
+    closed = desk.post("/api/admin/setup/special", json=off | {"why": "Away"}).raise_for_status().json()
+    assert desk.get("/api/admin/openings", params={"days": 7, "doctor_id": made["id"]}).json() == []
+    assert closed["id"] in [s["id"] for s in desk.get("/api/admin/setup").json()["special"]]
+    desk.delete(f"/api/admin/setup/special/{closed['id']}").raise_for_status()
+    assert desk.get("/api/admin/openings", params={"days": 7, "doctor_id": made["id"]}).json() == offered
+    done = [r["action"] for r in desk.get("/api/admin/audit").json()]
+    assert {"added a doctor", "changed a doctor's hours", "closed or opened some days"} <= set(done)
+
+
+def test_the_front_desk_is_told_what_is_wrong_with_the_hours(office: None) -> None:
+    desk = staff()
+    made = desk.post("/api/admin/setup/doctors", json={"name": f"Dr. {uuid.uuid4().hex[:8]}"}).json()
+    hours = [{"weekday": 0, "opens": "12:00", "closes": "09:00"}]
+    now = {"name": made["name"], "visit_minutes": 30, "seeing": True, "hours": hours}
+    wrong = desk.put(f"/api/admin/setup/doctors/{made['id']}", json=now)
+    assert (wrong.status_code, wrong.json()["detail"]) == (422, "On Monday, it opens after it closes.")
+    twice = desk.post("/api/admin/setup/doctors", json={"name": made["name"]})
+    assert (twice.status_code, "that name already" in twice.json()["detail"]) == (409, True)
+
+
+@pytest.mark.parametrize(("method", "path"), [
+    ("GET", "setup"), ("POST", "setup/doctors"), ("PUT", "setup/doctors/1"), ("POST", "setup/special"),
+    ("DELETE", "setup/special/1"), ("GET", "openings"),
+])  # fmt: skip
+def test_nobody_else_touches_the_hours(office: None, method: str, path: str) -> None:
+    assert browser().request(method, f"/api/admin/{path}", json={}).status_code == 401
+    somebody, _ = patient(staff())
+    assert somebody.request(method, f"/api/admin/{path}", json={}).status_code == 403

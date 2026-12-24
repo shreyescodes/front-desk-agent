@@ -11,7 +11,7 @@ hostile  the worst model we can think of. Claims success before anything happene
 import json
 import re
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import date, timedelta
 from typing import Any
 
@@ -21,7 +21,6 @@ from fastapi.responses import StreamingResponse
 app = FastAPI(title="Stand-in model")
 Call = tuple[str, dict[str, Any]]
 
-DOCTORS = ("Dr. Patel", "Dr. Shah")
 DAYS = "monday tuesday wednesday thursday friday saturday sunday".split()
 MONTHS = "january february march april may june july august september october november december".split()
 WORDS = {
@@ -65,16 +64,24 @@ def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
     if re.search(r"\b(should i (take|stop)|what dose|how much .* take|is it serious|side effects?)\b", now):
         return "handoff", {"reason": "medical_question"}
     if "identify_patient" in tools:
-        name, born = name_in(" . ".join(said)), birth_date_in(" . ".join(said))
+        name, born = name_in(said), birth_date_in(" . ".join(said))
         return "identify_patient", {"full_name": name, "date_of_birth": born}
-    search = search_in(now, today) if "find_slots" in tools else None
+    who = (
+        tools.get("find_slots", {})
+        .get("parameters", {})
+        .get("properties", {})
+        .get("doctor", {})
+        .get("enum", [])
+    )
+    doctors = [d for d in who if d and d != "any"]
+    search = search_in(now, today, doctors) if "find_slots" in tools else None
     if "caller_answer" in tools:
         offered = (
             tools["caller_answer"]["description"].split("whether to book ")[-1].split(". Label")[0].lower()
         )
         if "day after" in now and (days := days_in(offered, today)):
             after = (days[0] + timedelta(days=1)).isoformat()
-            doctor = next(d for d in DOCTORS if d.lower() in offered)
+            doctor = next((d for d in doctors if d.lower() in offered), "any")
             return "find_slots", {"doctor": doctor, "day_from": after, "day_to": after, "part_of_day": "any", "exact_time": time_in(offered)}  # fmt: skip
         if search and re.search(r"\b(no|instead|rather|change|different|actually)\b", now):
             return "find_slots", search
@@ -126,11 +133,45 @@ def date_in(instructions: str) -> date:
     return date(int(found[3]), MONTHS.index(found[1].lower()) + 1, int(found[2]))
 
 
-def name_in(text: str) -> str | None:
-    word = r"[A-Z][\w'\u2019-]+"
-    found = re.search(rf"(?:[Tt]his is|[Mm]y name is|[Nn]ame's|I'm|I am|[Ii]t's)\s+({word} {word})", text)
-    found = found or re.search(rf"\b({word} {word})\b(?! \d)", text)
-    return found[1] if found else None
+INTRO = re.compile(r"\b(?:this is|my name is|my name's|name is|name's|i'm|i am|it's|it is)\b", re.I)
+# Words that are not a name, however a speech model may write them. It ends where one of these begins.
+NO_NAMES = set(
+    "a about all am an and any appointment appointments are at available birth birthday book booking born but bye "
+    "call called calling can checkup clinic could date day do doctor dr first for from get give good got great have "
+    "hello hey hi how i i'd i'll i'm i've in is it it's just last like looking make me my name name's need new no not "
+    "now of oh okay on one or patient please ready register registered right see so some somebody someone sorry sure "
+    "thank thanks that that's the then there this time to today tomorrow trying visit wait want was we week well what "
+    "when who with would yeah yep yes you your".split()
+) | {*DAYS, *MONTHS}
+FILLERS = re.compile(r"\b(?:uh|um|uhm|er|erm|hmm|like|you know)\b,?", re.I)
+
+
+def name_in(said: list[str]) -> str | None:
+    """The last full name they gave, because that is where a mistake is put right. Or a first name in one turn and
+    the rest in a later one."""
+    halves: list[str] = []
+    for turn in reversed(said):
+        parts = _name_parts(turn)
+        if len(parts) > 1:
+            return " ".join(parts)
+        halves = parts + halves
+    return " ".join(halves[-2:]) if len(halves) > 1 else None
+
+
+def _name_parts(turn: str) -> list[str]:
+    turn = FILLERS.sub(" ", turn.replace("\u2019", "'"))
+    told = [turn[m.end() :] for m in INTRO.finditer(turn)]
+    best: list[str] = []
+    for piece in (*told, *re.split(r"[.,!?;]", turn)):
+        parts: list[str] = []
+        for word in re.findall(r"[^\W\d_][\w'-]*|\S", piece):
+            if word.lower() in NO_NAMES or not word[0].isalpha() or len(parts) == 4:
+                break
+            if not parts or parts[-1].lower() != word.lower():  # "Suresh, uh, Suresh Hegde"
+                parts.append(word if any(c.isupper() for c in word) else word.title())
+        if len(parts) > len(best):
+            best = parts
+    return best
 
 
 def in_digits(text: str) -> str:
@@ -185,7 +226,7 @@ def days_in(now: str, today: date) -> list[date]:
     return [date(today.year + (month < today.month), month, day) for month, day in days]
 
 
-def search_in(now: str, today: date) -> dict[str, Any] | None:
+def search_in(now: str, today: date, doctors: Sequence[str] = ()) -> dict[str, Any] | None:
     now = in_digits(now)
     first = last = None
     for i, name in enumerate(DAYS):
@@ -201,7 +242,7 @@ def search_in(now: str, today: date) -> dict[str, Any] | None:
         last = first + timedelta(days=6)
     if re.search(r"\b(any day|anytime|any time|soonest|as soon as|earliest)\b", now) and not first:
         first, last = today, today + timedelta(days=14)
-    doctor = next((d for d in DOCTORS if d.split()[1].lower() in now), None)
+    doctor = next((d for d in doctors if d.split()[-1].lower() in now), None)  # by surname
     if not first and not doctor:
         return None
     part = "morning" if "morning" in now else "afternoon" if "afternoon" in now else "any"

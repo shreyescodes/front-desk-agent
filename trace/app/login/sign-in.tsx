@@ -33,6 +33,10 @@ export default function SignIn() {
         <button disabled={state.busy}>Sign in</button>
       </form>
       <p className="note">
+        Front desk: somebody who has an account can invite you. The first account is made where this is installed, with
+        make admin.
+      </p>
+      <p className="note">
         Patients: the front desk sends you a link to make your account. If you forgot your password, ask them for a new
         link.
       </p>

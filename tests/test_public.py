@@ -459,7 +459,7 @@ class TestWatch:
 
     def test_a_key_that_ran_out_is_one_alert(self) -> None:
         for call in "abc":
-            what = Jsonb({"service": "OpenAILLMService"})
+            what = Jsonb({"service": "LanguageModel"})
             sql(
                 "INSERT INTO call_event (call_id, at, kind, data) VALUES (%s, now(), 'trouble', %s)",
                 call,
@@ -467,7 +467,7 @@ class TestWatch:
             )
         assert soon(lambda: Outside.alerts)
         time.sleep(0.5)
-        assert len(Outside.alerts) == 1 and "OpenAILLMService" in Outside.alerts[0]
+        assert len(Outside.alerts) == 1 and "LanguageModel" in Outside.alerts[0]
 
     def test_a_clinic_that_a_visitor_broke_is_not_an_alert(self) -> None:
         guest = come_in(GUEST)
@@ -558,6 +558,7 @@ def test_what_a_call_costs() -> None:
     # Two minutes of hearing, a thousand letters, and 10,000 + 10,000 tokens read and 1,000 written.
     assert cost.dollars("gpt-6-luna", used, True) == pytest.approx(0.0154 + 0.03 + 0.001 + 0.0001 + 0.0005)
     assert cost.dollars("gpt-6-luna", used, False) == pytest.approx(0.0016)
+    assert cost.dollars("gemini-3.5-flash-lite", used, False) == pytest.approx(0.003 + 0.0003 + 0.0025)
     assert cost.dollars("a-model-nobody-priced", used, True) is None
 
 

@@ -16,10 +16,26 @@ from typing import Any
 from core import lines
 from core.booking import Bookings, describe
 from core.clinic import Clinic, ClinicDown, Doctor, Patient, Slot
-from core.policy import LONGEST_CALL, Policy, Result, State
+from core.policy import LONGEST_CALL, NEWCOMER, NO_ANSWER, Policy, Result, State
 from core.store import AlreadyOpen, Attempt, Store
 from core.when import CLINIC_TZ, Clock, spoken, window
-from core.words import has_yes, identified, leaving, not_a_relative, regrets, still_happy, urgent
+from core.words import (
+    a_piece,
+    has_yes,
+    identified,
+    leaving,
+    may_be_the_same,
+    not_a_relative,
+    only_hello,
+    only_who,
+    phone_in,
+    regrets,
+    said_exactly,
+    says_new,
+    still_happy,
+    urgent,
+    wrong_number,
+)
 
 log = logging.getLogger("frontdesk.desk")
 
@@ -30,11 +46,19 @@ A_BEAT = 1.0  # seconds before asking for a missing name or birth date: they may
 FILLER_AFTER = 1.0  # seconds of silence before we say we are checking
 STILL_WAITING_EVERY = 6.0
 MODEL_PATIENCE = 8.0  # a model that has not answered by now is not going to save this call
-# Not cut off if the caller talks over them.
-MUST_FINISH = {"booked", "if_not", "unconfirmed", "emergency", "crisis"}
-THEN_HANG_UP = {"goodbye", "left", "handoff", "no_advice", "schedule_down", "already_checking"}
+PROMISES_A_PERSON = {"handoff", "no_advice", "schedule_down", "register_later", "check_details"}
+# Not cut off if the caller talks over them. A call that ends on a promise ends on all of it.
+MUST_FINISH = {
+    "booked",
+    "if_not",
+    "unconfirmed",
+    "emergency",
+    "crisis",
+    "already_checking",
+    *PROMISES_A_PERSON,
+}
+THEN_HANG_UP = {"goodbye", "left", "already_checking", *PROMISES_A_PERSON}
 ALARMS = {"emergency", "crisis"}
-PROMISES_A_PERSON = {"handoff", "no_advice", "schedule_down"}
 ASKS = {"read_back": "shall_i", "ask_again": "yes_or_no"}  # the facts, and the question that follows them
 # After any other line, a yes is a yes to that line, and not to "shall I book it?".
 KEEPS_THE_QUESTION = {*ASKS, *ASKS.values(), "sending", "one_moment", "didnt_catch"}
@@ -84,8 +108,13 @@ class Desk:
         # What the caller said.
         self._all_words = ""  # in the whole call, to check who they said they are
         self._last_words = ""  # the turn before this one: "I'm having chest" (a breath) "pains"
+        self._since_we_spoke = ""  # everything that we have not answered yet
         self._since_asked = ""  # since we last asked "shall I book it?", to check what they answered
+        self._number = ""  # since we first asked for a phone number, to tell it from a time or a day
+        self._pieces = ""  # since they last heard us ask for one: people stop for breath halfway
+        self._phone = ""  # the number that we wrote down
         self._turn = 0
+        self._found_in = -1  # the turn in which we found out who they are
         self._talking = False  # they are in the middle of saying something
         self._said_yes = False  # just now, and then they went on talking
         self._noises = 0  # sounds with no words in them, since their last words
@@ -97,7 +126,8 @@ class Desk:
         self._cut: list[str] = []  # lines the caller talked over, in case it was only a cough
         self._replied = True  # we have said something since they last spoke
         self._asked_if_there = False  # and it was "are you still there?"
-        self._promised_a_person = False  # "let me pass you to the front desk"
+        self._promised_a_person = False  # "the front desk will call you back"
+        self._last_line = 0  # the id of a line after which we hang up, while it is still to be heard
         self._read_back = ""
         self._open_question = ""  # a yes to this may be hanging in the air when the line goes dead
         self._question_heard = False  # to the end
@@ -140,6 +170,7 @@ class Desk:
     async def caller_said(self, words: str) -> bool:
         """A finished turn. Returns whether the model should hear it too."""
         self.caller_started()
+        self._since_we_spoke = words if self._replied else f"{self._since_we_spoke} {words}"
         self._turn += 1
         self._asked_model += 1  # whatever it was thinking about is over
         self._talking = self._acted = self._replied = self._asked_if_there = False
@@ -157,6 +188,11 @@ class Desk:
             await self._answer_without_the_model(words)
             self._acted = True  # it may still raise the alarm, and nothing else
             return True
+        if policy.state in NEWCOMER and not leaving(words, asked=True):
+            self._acted = True  # only their own words count here; the model may still raise the alarm
+            await self._somebody_new(words)
+            return True
+        policy.says_new = policy.says_new or policy.state is State.IDENTIFY and says_new(words)
         if said_yes and still_happy(words):
             policy.yes_stands()
             self._commit = asyncio.create_task(self._send_after_a_moment())
@@ -168,10 +204,90 @@ class Desk:
         self._ask_the_model()
         return True
 
+    async def _somebody_new(self, words: str) -> None:
+        """Are you new? Your number? Is that right? The model is not asked, and what it says is not heard."""
+        policy = self.policy
+        if policy.state is State.REGISTER:
+            await self._say(policy.new_or_not(words))
+        elif policy.state is State.PHONE:
+            self._number += f" {words}"
+            self._pieces += f" {words}"
+            phone = phone_in(words) or phone_in(self._pieces)
+            if phone and (who := policy.registering()):
+                self._later(self._checking(self._register(*who, phone)))
+            else:
+                await self._say(policy.only_a_piece() if a_piece(words) else policy.nothing_useful())
+        elif policy.state is State.REGISTERING:
+            await self._say("still_waiting")
+        else:
+            wrong = self._wrong_number(words)
+            if wrong and policy.made and policy.correcting():
+                self._number += f" {words}"
+                self._pieces = words if a_piece(words) else ""
+                self._later(self._checking(self._put_right(policy.made.id, phone_in(words))))
+                return
+            line = policy.details_answered(words, wrong)
+            if policy.at_the_clinic and policy.made:
+                self._later(self._checking(self._take_out(policy.made.id)))
+            await self._say(line)
+            if policy.patient:
+                self.note("matched", patient_id=policy.patient.id)
+                self._acted = False  # they may have said when they want to come before we asked who they are
+                self._found_in = self._turn
+                self._ask_the_model()
+
+    def _wrong_number(self, words: str) -> bool:
+        """Any other number than the one we wrote down is a no, whatever comes before it."""
+        return (phone_in(words) or self._phone) != self._phone or wrong_number(words)
+
+    async def _put_right(self, patient_id: int, phone: str | None) -> None:
+        """One wrong digit is no reason to end the call. The clinic cannot change a record, so it gets a new one."""
+        line = self.policy.number_again(await self._remove(patient_id))
+        if phone and line == "phone_again" and (who := self.policy.registering()):
+            await self._register(*who, phone)
+        else:
+            await self._say(line)
+
+    async def _register(self, name: str, born: date, phone: str) -> None:
+        policy, self._phone = self.policy, phone
+        try:
+            twins = [p for p in await self._clinic.born_on(born) if may_be_the_same(name, p.name)]
+            if policy.state is not State.REGISTERING:  # an alarm, or the call ran too long
+                return
+            if twins:
+                reason = f"says they are new, but may be patient {twins[0].id}: look, then book their visit"
+                line = policy.not_registered(reason)
+            else:
+                policy.may_be_made = True
+                first, _, last = (name.title() if name.islower() else name).partition(" ")
+                line = policy.registered(await self._clinic.register(first, last, born, phone))
+                self.note("registered", patient_id=policy.made.id if policy.made else None)
+        except ClinicDown:
+            line = policy.not_registered(NO_ANSWER)
+        except Exception as problem:
+            log.error("registering failed: %s", type(problem).__name__)  # R9
+            line = policy.not_registered("says they are new, and something broke on our side")
+        await self._say(line)
+
+    async def _take_out(self, patient_id: int) -> None:
+        """They say it is wrong. A wrong record is worse than none."""
+        await self._say(self.policy.taken_out(await self._remove(patient_id)))
+
+    async def _remove(self, patient_id: int) -> bool:
+        try:
+            return await self._clinic.unregister(patient_id)
+        except ClinicDown:
+            pass  # then it is somebody's job
+        except Exception as problem:
+            log.error("taking a record out failed: %s", type(problem).__name__)
+        return False
+
     async def _answer_without_the_model(self, words: str) -> None:
         """The booking is on its way, or decided. What they say now cannot change it, only what comes next."""
         policy, changed_their_mind = self.policy, regrets(words)
         first_no = changed_their_mind and not policy.regret
+        if self._last_line and policy.state is State.HANDED_OFF:
+            return  # they are still hearing how it ends, and it ends the call; saying it twice helps nobody
         if policy.state is not State.HANDED_OFF:
             policy.regret = policy.regret or changed_their_mind
         if policy.state is State.WRITING:
@@ -189,7 +305,8 @@ class Desk:
         self._noises += 1
         if self._noises > 3:  # it is a noisy room; the silence timer takes over
             return
-        asking = self.policy.state in (State.IDENTIFY, State.CHOOSE, State.READ_BACK)
+        waiting_for_them = {State.IDENTIFY, State.CHOOSE, State.READ_BACK} | NEWCOMER - {State.REGISTERING}
+        asking = self.policy.state in waiting_for_them
         if not self._replied:  # it stopped the model, so nobody is working on their last words any more
             await self._say(self.policy.nothing_useful())
         elif asking and not cut and self._noises == 1:
@@ -213,7 +330,7 @@ class Desk:
             "handoff": self._hand_off,
         }
         alarm = name == "handoff" and args.get("reason") in ALARMS and not self.policy.urgent
-        busy = self.policy.over or self.policy.state in (State.AGREED, State.WRITING)
+        busy = self.policy.over or self.policy.state in (State.AGREED, State.WRITING, *NEWCOMER)
         ignored = self._ended or not alarm and (name not in steps or busy or self._acted)
         self._acted = self._acted or not ignored  # a call that leads nowhere leaves _watch_the_model on guard
         hide = not self._keep_words and name == "identify_patient"
@@ -253,6 +370,8 @@ class Desk:
         self.note("heard" if finished else "cut_off", line=line.key)
         if not finished:
             self._cut.append(line.key)
+            if line.id == self._last_line:
+                self._last_line = 0  # they did not hear it, so it may be said again
             return
         if line.key in ASKS:
             self.policy.read_back_heard(self._clock.now())
@@ -263,6 +382,12 @@ class Desk:
             self._unanswered = False
         if line.key not in KEEPS_THE_QUESTION:
             self.policy.changed_the_subject()
+        if line.key == "details" and (made := self.policy.made) and line.text == lines.details(made):
+            self.policy.details_heard = (
+                True  # these ones, not those with the number they have put right since
+            )
+        if line.key == "phone_again":
+            self._pieces = ""  # they know that we want all of it
         if line.key in RESULTS:
             self._told = True
         if line.key == "booked" and (attempt := self._attempt):  # "not confirmed" is not the same as told
@@ -280,7 +405,7 @@ class Desk:
     async def silence(self) -> None:
         if self.policy.urgent:
             return await self._hang_up()  # a booking on its way carries on without the line
-        if self.policy.state in (State.AGREED, State.WRITING):
+        if self.policy.state in (State.AGREED, State.WRITING, State.REGISTERING):
             return
         if self.policy.over or self._asked_if_there:
             await self._say("goodbye")
@@ -324,10 +449,12 @@ class Desk:
                 self.policy.hand_off("still waits for a call about another one", "already_checking")
             )
             return Handled("the front desk is already on an earlier request")
-        await self._say(self.policy.matched(patient))
+        as_said = (name, born) if said_exactly(self._all_words, name, born) else None
+        await self._say(self.policy.matched(patient, as_said))
         if not patient:
             return Handled("no match")
         self._acted = False  # they may have asked for a time in the same breath
+        self._found_in = turn
         self._ask_the_model()
         return Handled("matched", again=True)
 
@@ -342,6 +469,11 @@ class Desk:
         turn = self._turn
         span = window(args.get("day_from"), args.get("day_to"), self._clock.now())
         said_something = args.get("doctor") or args.get("day_from") or args.get("day_to")
+        who = self.policy.patient
+        if who and turn == self._found_in and only_who(self._all_words, who.name, who.born, self._number):
+            said_something = (
+                None  # we asked it again after "I found you". The day is its own idea, not the caller's
+            )
         if self.policy.state not in (State.CHOOSE, State.READ_BACK) or not span or not said_something:
             await self._say(self.policy.nothing_useful())
             return Handled("not enough yet")
@@ -377,6 +509,9 @@ class Desk:
         reason = str(args.get("reason"))
         if reason in ALARMS:  # the model may also raise the alarm; one sign is enough
             await self._say(self.policy.stop(reason))
+        elif only_hello(self._since_we_spoke):  # not a request, but the model has to call something
+            await self._say(self.policy.nothing_useful())
+            return Handled("they only said hello")
         else:
             line = "no_advice" if reason == "medical_question" else "handoff"
             await self._say(self.policy.hand_off(REASONS.get(reason, "asked for something else"), line))
@@ -441,6 +576,10 @@ class Desk:
         """What the front desk has to do, so that nobody is left believing something that is not true."""
         p, jobs = self.policy, list[tuple[str, str | None]]()
         who = f"patient {p.patient.id}" if p.patient else "a caller we could not match"
+        look = " They may be registered already: look if there is a record." if p.may_be_made else ""
+        not_agreed = p.made and not p.patient
+        if not_agreed and p.made:
+            who = f"new patient {p.made.id}, who has not said that their details are right"
         what = describe(self._attempt) if self._attempt else ""
         if self._attempt and not self._told:
             if self._result is Result.BOOKED:
@@ -454,7 +593,9 @@ class Desk:
                 (f"Call {who}: they changed their mind about {what}. Ask if they still want it.", None)
             )
         elif p.state is State.HANDED_OFF:
-            jobs.append((f"Take over from the assistant: {who}, {p.reason}.", None))
+            jobs.append((f"Take over from the assistant: {who}, {p.reason}.{look}", None))
+        elif not_agreed or p.may_be_made:
+            jobs.append((f"Call {who}: the call ended while we were registering them.{look}", None))
         elif self._promised_a_person:
             jobs.append((f"Take over from the assistant: {who} wanted something more.", None))
         elif self._may_think_it_is_booked():
@@ -502,6 +643,8 @@ class Desk:
             text = self._read_back = lines.read_back(p.offer, p.patient)
         elif key == "ask_again" and p.offer:
             text = lines.ask_again(p.offer)
+        elif key == "details" and p.made:
+            text = lines.details(p.made)
         elif key == "booked" and self._attempt and self._result is Result.BOOKED:
             text = lines.booked(self._attempt.slot)
         else:
@@ -517,8 +660,10 @@ class Desk:
         self._promised_a_person = self._promised_a_person or key in PROMISES_A_PERSON
         self._replied = True
         self._lines += 1
-        hide = not self._keep_words and key == "read_back"  # the only line with a name in it
+        hide = not self._keep_words and key in ("read_back", "details")  # the only lines with a name in them
         self.note("agent", line=key, text=NOT_KEPT if hide else text, state=str(p.state))
+        if key in THEN_HANG_UP:
+            self._last_line = self._lines
         await self._voice(Spoken(self._lines, key, text, key in MUST_FINISH))
         if key in ASKS:
             await self._say(ASKS[key])  # a separate line, so a "yes" over the question still counts

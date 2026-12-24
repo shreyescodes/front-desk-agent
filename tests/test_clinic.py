@@ -2,13 +2,13 @@
 
 import asyncio
 import uuid
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
-from clinic.app import visits
+from clinic.app import on_the_wall
 from core.clinic import HttpClinic, Patient, Reply, Slot
 from core.when import CLINIC_TZ, spoken
 
@@ -80,12 +80,27 @@ async def test_search_needs_the_right_name_and_birth_date(clinic_url: str) -> No
 
 
 def test_nine_in_the_morning_survives_the_clocks_changing() -> None:
-    before, after = (
-        visits(day, *hours)[0] for day in (date(2027, 3, 12), date(2027, 3, 15)) for hours in [NINE_TO_TEN]
-    )
+    before, after = (on_the_wall(day, time(9)) for day in (date(2027, 3, 12), date(2027, 3, 15)))
     assert (after - before) == timedelta(days=3) - timedelta(hours=1)
     assert [t.astimezone(CLINIC_TZ).hour for t in (before, after)] == [9, 9]
     assert spoken(after) == "Monday, March 15 at 9 AM"
 
 
-NINE_TO_TEN = (datetime(2027, 1, 1, 9).time(), datetime(2027, 1, 1, 10).time())
+async def test_somebody_new_is_written_down_and_taken_out_again(clinic_url: str) -> None:
+    clinic, born = HttpClinic(clinic_url), date(1987, 3, 17)
+    made = await clinic.register("Suresh", "Hegde", born, "9845067890")
+    assert (made.name, made.born, made.phone) == ("Suresh Hegde", born, "9845067890")
+    assert [p.id for p in await clinic.find_patients("suresh hegde", born)] == [made.id]
+    assert made.id in [p.id for p in await clinic.born_on(born)]
+    assert await clinic.unregister(made.id) is True
+    assert await clinic.find_patients("suresh hegde", born) == []
+    assert await clinic.unregister(made.id) is False
+
+
+async def test_nobody_with_a_visit_is_taken_out(clinic_url: str) -> None:
+    clinic = HttpClinic(clinic_url)
+    made = await clinic.register("Ama", "Mensah", date(1971, 8, 9), "9845067890")
+    [slot] = await free_slots(clinic, 1)
+    assert await clinic.book(made.id, slot, str(uuid.uuid4())) is Reply.BOOKED
+    assert await clinic.unregister(made.id) is False
+    assert await clinic.has_booking(made.id, slot)

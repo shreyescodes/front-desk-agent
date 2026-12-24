@@ -145,10 +145,20 @@ async def ask_clinic(method: str, path: str, **kwargs: Any) -> Any:
     """The controls of the pretend clinic, which a real one does not have. core/clinic.py is for the rest."""
     try:
         reply = await http.request(method, config.CLINIC_URL + path, **kwargs)
+        if reply.status_code in (404, 409, 422):  # it answered, and says what is wrong with the question
+            raise HTTPException(reply.status_code, in_words(reply))
         reply.raise_for_status()
         return reply.json()
     except httpx.HTTPError:
         raise HTTPException(503, "The clinic's system is not running.") from None
+
+
+def in_words(reply: httpx.Response) -> str:
+    try:
+        detail = reply.json()["detail"]
+        return str(detail if isinstance(detail, str) else detail[0]["msg"]).removeprefix("Value error, ")
+    except (ValueError, KeyError, IndexError, TypeError):
+        return "The clinic's system did not accept that."
 
 
 @api.get("/relays")

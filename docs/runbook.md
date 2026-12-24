@@ -13,7 +13,7 @@ uv run python -m tools.check "https://YOUR-COPY/?key=YOUR-GUEST-KEY"
 | **A caller was told they are booked and the clinic has nothing** | The one thing that must never happen. Every "you're booked" is checked with the clinic again, seconds later | Stop taking calls: set `CALLS_AT_ONCE=0`. Call the patient. Keep the call's page before the words are deleted. Do not switch it on again until a test shows how it happened |
 | The clinic has not settled a booking for 3 minutes | Its system is down or very slow. Callers are being told that it is not confirmed, which is true | Nothing here is broken. Ask the clinic. The jobs for the front desk are on the page |
 | The line went dead in the middle of a call | The bot crashed or was killed. It has been started again already | Look for `ERROR` just before that time in the log. The front desk has a job to call the person back |
-| DeepgramSTTService, DeepgramTTSService or OpenAILLMService returned errors | Nearly always a key that was changed, or credit that ran out | Their dashboard, then their status page. New key: change the variable, and the host starts a new copy |
+| DeepgramSTTService, DeepgramTTSService or LanguageModel returned errors | Nearly always a key that was changed, or credit that ran out | Their dashboard, then their status page. New key: change the variable, and the host starts a new copy |
 | The relay service did not answer | Calls connect and nobody hears anything | Cloudflare's dashboard and status page. Are `TURN_KEY_ID` and `TURN_KEY_TOKEN` still right? |
 | $1.70 of $2.00 spent in 24 hours | Somebody likes it, or the link has leaked | The calls are on your own page. New `GUEST_KEY`: the old link and everybody's cookie stop working at once |
 

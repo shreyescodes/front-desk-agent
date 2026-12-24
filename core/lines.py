@@ -14,16 +14,30 @@ CLINIC_NAME = "Lakeside Family Clinic"
 FIXED = {
     "greeting": (
         f"Thanks for calling {CLINIC_NAME}. If this is an emergency, please hang up and call 911. "
-        "I'm an automated assistant on a recorded line, and I can book visits for existing patients. "
+        "I'm an automated assistant on a recorded line, and I can book visits and register new patients. "
         "What's your full name and date of birth?"
     ),
     "need_identity": "To find you, I need your full name and date of birth.",
     "need_birth_date": "And what's your date of birth?",
     "need_name": "And what's your full name?",
     "found": "Thanks, I found you.",
-    "no_match": (
-        "I couldn't match those details. Could you spell your last name for me, then say your full name "
-        "and date of birth once more?"
+    "no_match": "I couldn't match those details. Could you say your full name and date of birth once more?",
+    # The same for everybody we could not find (R7): no such person, or the wrong birth date.
+    "new_patient": "I still couldn't find you. Are you a new patient who would like to register?",
+    "new_or_not": "Sorry, I didn't get that. Are you new to the clinic? Please say yes or no.",
+    "need_phone": "Okay, let's get you registered. What's the best phone number to reach you?",
+    "phone_again": (
+        "Sorry, I need all ten digits of your phone number. Could you say them slowly, one at a time?"
+    ),
+    "registered": "Thanks, you're registered.",
+    # Nobody is put through to anyone. The front desk gets a job with the reason, and calls them back.
+    "register_later": (
+        "Okay. I can't register you on this call, but the front desk will call you back to register you "
+        "and book your visit. Thanks for calling. Goodbye."
+    ),
+    "check_details": (
+        "Okay. The front desk will call you back to check your details and book your visit. "
+        "Thanks for calling. Goodbye."
     ),
     "no_slots": "I don't see anything open then. Is there another day that works?",
     "shall_i": "Shall I book it?",
@@ -33,16 +47,21 @@ FIXED = {
     "one_moment": "One moment while I check.",
     "still_waiting": "I'm still waiting for the clinic's system.",
     "already_sent": "It's already on its way to the clinic, so let me see what they say.",
-    "if_not": "If you don't want it any more, tell me now and I'll pass you to the front desk.",
+    "if_not": "If you don't want it any more, tell me now and the front desk will call you about it.",
     "taken": "That time was just taken, so I haven't booked it. Would you like a different time?",
     "unconfirmed": (
         "I've sent the request, but the clinic's system hasn't confirmed it, so please don't count on "
         "it yet. The front desk will call you back."
     ),
     "already_checking": "The front desk still has to call you about an earlier request. They'll be in touch.",
-    "schedule_down": "I can't reach the clinic's schedule right now. Let me pass you to the front desk.",
-    "handoff": "Let me pass you to the front desk.",
-    "no_advice": "I can't give medical advice. Let me pass you to the front desk.",
+    "schedule_down": (
+        "I can't reach the clinic's schedule right now. The front desk will call you back to book. "
+        "Thanks for calling. Goodbye."
+    ),
+    "handoff": "I'll ask the front desk to call you back. Thanks for calling. Goodbye.",
+    "no_advice": (
+        "I can't give medical advice. I'll ask the front desk to call you back. Thanks for calling. Goodbye."
+    ),
     "emergency": "This may be an emergency. Please hang up and call 911 now.",
     "crisis": "Please call or text 988 now to reach someone who can help. If you are in danger, call 911.",
     "didnt_catch": "Sorry, I didn't catch that. Could you say it again?",
@@ -81,3 +100,11 @@ def ask_again(slot: Slot) -> str:
 
 def booked(slot: Slot) -> str:
     return f"You're booked with {slot.doctor.name}, {spoken(slot.starts_at)}."
+
+
+def details(new: Patient) -> str:
+    """What the clinic has now written down about somebody who is new. They say if it is right."""
+    n = new.phone
+    phone = ", ".join(" ".join(part) for part in (n[:-7], n[-7:-4], n[-4:]) if part)
+    born = f"{new.born:%B} {new.born.day}, {new.born.year}"
+    return f"I've written down {new.name}, born {born}, phone number {phone}. Is that right?"

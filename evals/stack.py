@@ -51,8 +51,8 @@ class Stack:
         self.backoffice = httpx.Client(base_url=f"{BACKOFFICE}/api", timeout=10)
 
     def __enter__(self) -> "Stack":
-        if speech(self.env) == "local":
-            fetch_models()
+        if speech(self.env) in ("local", "whisper"):
+            fetch_models(whisper=speech(self.env) == "whisper")
         LOGS.mkdir(parents=True, exist_ok=True)
         for old in LOGS.glob("*.log"):
             old.unlink()  # what we count and search in the logs must come from this run

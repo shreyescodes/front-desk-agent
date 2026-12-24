@@ -39,7 +39,7 @@ from server.cost import dollars
 from server.model import instructions, tools_for
 from server.phone import Ear, Gate, Meter, Mouth, let_alarms_through, quiet_logs, tool_handler
 from server.records import Records
-from server.speech import ears_and_voice, share_small_models, talking_speed
+from server.speech import ears_and_voice, ready_ears, share_small_models, talking_speed
 
 RECORDINGS = os.getenv("RECORDINGS", "recordings")
 
@@ -59,6 +59,7 @@ class Office:
         async with cls._opening:
             if not cls._open:
                 share_small_models()
+                ready_ears()
                 cls.clinic = HttpClinic(config.CLINIC_URL, config.CLINIC_TIMEOUT)
                 cls.store = Records(config.FRONTDESK_DB)
                 await cls.store.start()

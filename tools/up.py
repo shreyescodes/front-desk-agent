@@ -5,6 +5,8 @@ tools/serve.py is the same for a server on the internet, with keys, limits and r
 uv run python -m tools.up               the model and the speech in server/.env
 uv run python -m tools.up --stand-in    no keys: a rule-based stand-in model, and speech on this machine
 uv run python -m tools.up --hostile     the same, with the model that lies in every turn
+
+SPEECH=whisper in front of any of these hears with Whisper. Apple Silicon only.
 """
 
 import os
@@ -26,7 +28,8 @@ def main() -> int:
     stand_in = "hostile" if "--hostile" in sys.argv else "careful" if "--stand-in" in sys.argv else ""
     if stand_in:
         url = "http://127.0.0.1:8003/v1"
-        env |= {"OPENAI_BASE_URL": url, "OPENAI_MODEL": stand_in, "OPENAI_API_KEY": "none", "SPEECH": "local"}
+        ears = "whisper" if env.get("SPEECH") == "whisper" else "local"  # both on this machine, with no key
+        env |= {"OPENAI_BASE_URL": url, "OPENAI_MODEL": stand_in, "OPENAI_API_KEY": "none", "SPEECH": ears}
     elif not env.get("OPENAI_API_KEY"):
         sys.exit("No OPENAI_API_KEY in server/.env. Fill it in, or run `make demo`, which needs no keys.")
 
@@ -47,8 +50,8 @@ def main() -> int:
     for database in (FRONTDESK_DB, CLINIC_DB):
         ensure(database)
 
-    if config.speech(env) == "local":
-        speech.fetch_models()
+    if config.speech(env) in ("local", "whisper"):
+        speech.fetch_models(whisper=config.speech(env) == "whisper")
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # `kill` cleans up as well as Ctrl-C does
     running = {

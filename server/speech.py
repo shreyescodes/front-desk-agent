@@ -2,16 +2,21 @@
 
 deepgram  hosted, better with accents and noise. Needs DEEPGRAM_API_KEY. Use it for the 20 calls.
 local     free, on this machine, no key. Downloads about 600 MB once. Good for development.
+whisper   local, but the ears are Whisper: much better with names that are not English. Apple Silicon only.
+          Downloads 1.6 GB more, once.
 silent    no ears, and a voice that is only silence of the right length. For the text-mode tests.
 """
 
 import asyncio
 import os
+import re
 import tarfile
 import tempfile
+import threading
 from collections.abc import AsyncGenerator
 from functools import cache
 from pathlib import Path
+from typing import Any
 
 import httpx
 import numpy as np
@@ -27,6 +32,8 @@ from server.config import speech
 MODELS = Path(os.getenv("MODELS_DIR", Path(__file__).parent.parent / "models"))
 MOONSHINE = "sherpa-onnx-moonshine-base-en-int8"
 MOONSHINE_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{MOONSHINE}.tar.bz2"
+WHISPER = os.getenv("WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
+WHISPER_FOLDER = MODELS / WHISPER.rsplit("/", 1)[-1]
 
 
 def talking_speed() -> float:
@@ -37,12 +44,13 @@ def talking_speed() -> float:
 def ears_and_voice() -> tuple[FrameProcessor | None, TTSService]:
     if speech(os.environ) == "silent":
         return None, Silence()
-    if speech(os.environ) == "local":
+    if speech(os.environ) in ("local", "whisper"):
         share_kokoro()
         from pipecat.services.kokoro.tts import KokoroTTSService
 
         voice = KokoroTTSService.Settings(voice=os.getenv("KOKORO_VOICE", "af_heart"))
-        return LocalEars(), KokoroTTSService(settings=voice)
+        hearing: LocalEars = WhisperEars() if speech(os.environ) == "whisper" else LocalEars()
+        return hearing, KokoroTTSService(settings=voice)
     from pipecat.services.deepgram.stt import DeepgramSTTService
     from pipecat.services.deepgram.tts import DeepgramTTSService
 
@@ -78,6 +86,59 @@ class LocalEars(SegmentedSTTService):
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         if text := await asyncio.to_thread(self._hear, audio):
             yield TranscriptionFrame(text, self._user_id, time_now_iso8601())
+
+
+class WhisperEars(LocalEars):
+    """Whisper, on the graphics chip of an Apple Silicon Mac. It learned from far more voices than Moonshine did.
+
+    Not the framework's own Whisper service: that one writes every word the caller says into the log (R9).
+    It hears "Thank you." in noise, so Moonshine is asked too whenever that is all it heard.
+    """
+
+    _one_at_a_time = threading.Lock()  # one model for every call, and its graphics chip
+
+    def __init__(self) -> None:
+        SegmentedSTTService.__init__(self, settings=STTSettings(model=WHISPER, language=None))
+        load_whisper()
+        self._model = load_moonshine()  # the second opinion
+
+    def _hear(self, audio: bytes) -> str:
+        import mlx_whisper  # type: ignore[import-untyped,import-not-found,unused-ignore]  # Apple Silicon only
+
+        sound = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768
+        with self._one_at_a_time:
+            result = mlx_whisper.transcribe(
+                sound,
+                path_or_hf_repo=str(WHISPER_FOLDER),
+                language="en",
+                temperature=0.0,  # no second, more inventive guess when the first one is unsure
+                condition_on_previous_text=False,
+            )
+        heard = heard_in(result)
+        return "" if phantom(heard) and not super()._hear(audio) else heard
+
+
+def heard_in(result: dict[str, Any]) -> str:
+    """What Whisper heard, less what it marks as silence or says over and over.
+
+    large-v3-turbo never marks anything as silence, so its inventions are caught by phantom() instead.
+    """
+    kept = [
+        str(part["text"]).strip()
+        for part in result.get("segments", [])
+        if part["no_speech_prob"] < 0.6 and part["compression_ratio"] <= 2.4
+    ]
+    return " ".join(text for text in kept if text)
+
+
+PHANTOMS = re.compile(
+    r"(thank you( very much| for watching)?|thanks( for watching)?|you|bye)[.!]?", re.IGNORECASE
+)
+
+
+def phantom(words: str) -> bool:
+    """What Whisper says when nobody spoke, and nothing more. In silence, its no-speech score stays at 0."""
+    return bool(PHANTOMS.fullmatch(words.strip()))
 
 
 class Silence(TTSService):
@@ -125,8 +186,16 @@ def share_kokoro() -> None:
     tts.Kokoro = cache(tts.Kokoro)  # type: ignore[assignment,attr-defined]
 
 
-def fetch_models() -> None:
+def fetch_models(whisper: bool = False) -> None:
     """What SPEECH=local needs, once. Before the first call, because a 600 MB download during one is a dead line."""
+    if whisper and not WHISPER_FOLDER.exists():
+        print(f"Downloading Whisper (1.6 GB, once) to {MODELS} ...", flush=True)
+        from huggingface_hub import snapshot_download
+
+        MODELS.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=MODELS) as half:
+            snapshot_download(repo_id=WHISPER, local_dir=Path(half) / WHISPER_FOLDER.name)
+            (Path(half) / WHISPER_FOLDER.name).rename(WHISPER_FOLDER)  # only once all of it is there
     from pipecat.services.kokoro import tts
 
     voice = [tts.KOKORO_CACHE_DIR / file for file in ("kokoro-v1.0.onnx", "voices-v1.0.bin")]
@@ -164,3 +233,21 @@ def load_moonshine():  # type: ignore[no-untyped-def]
     }
     paths = {name: str(folder / file) for name, file in files.items()}
     return sherpa_onnx.OfflineRecognizer.from_moonshine(**paths, num_threads=2)
+
+
+@cache
+def load_whisper() -> None:
+    """Loaded once and shared by every call. The first sound it hears is slow, so it hears a second of silence now."""
+    import mlx_whisper  # type: ignore[import-untyped,import-not-found,unused-ignore]  # Apple Silicon only
+
+    fetch_models(whisper=True)
+    with WhisperEars._one_at_a_time:
+        mlx_whisper.transcribe(
+            np.zeros(16000, np.float32), path_or_hf_repo=str(WHISPER_FOLDER), language="en"
+        )
+
+
+def ready_ears() -> None:
+    """Now, and not while the first caller waits."""
+    if speech(os.environ) == "whisper":
+        load_whisper()

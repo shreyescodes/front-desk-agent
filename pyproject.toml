@@ -19,6 +19,7 @@ default-groups = ["dev", "local"]  # the container takes neither
 [dependency-groups]
 local = [  # ears and a voice that run on this machine
     "pipecat-ai[kokoro]==1.19.0",
+    "pipecat-ai[mlx-whisper]==1.19.0 ; platform_machine == 'arm64' and sys_platform == 'darwin'",
     "sherpa-onnx>=1.12",
 ]
 dev = [

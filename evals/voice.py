@@ -5,6 +5,7 @@ stand-in, so this tests the pipeline and the turn-taking. It says nothing about 
 
     SPEECH models are downloaded on the first run (about 600 MB).
     uv run python -m evals.voice
+    uv run python -m evals.voice --whisper     the bot hears with Whisper. Apple Silicon only
 """
 
 import asyncio
@@ -106,7 +107,10 @@ async def one(stack: Stack, call: Call, name: str, recordings: Path) -> list[str
 async def main() -> int:
     share_kokoro()  # the caller's voice, on this side
     failed = 0
-    with tempfile.TemporaryDirectory() as folder, Stack("hostile", "local", RECORDINGS=folder) as stack:
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        Stack("hostile", "whisper" if "--whisper" in sys.argv else "local", RECORDINGS=folder) as stack,
+    ):
         for call, name in zip(CALLS, SURNAMES, strict=True):
             problems = await one(stack, call, name, Path(folder))
             failed += bool(problems)

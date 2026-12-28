@@ -21,14 +21,22 @@ FIXED = {
     "need_birth_date": "And what's your date of birth?",
     "need_name": "And what's your full name?",
     "found": "Thanks, I found you.",
-    "no_match": "I couldn't match those details. Could you say your full name and date of birth once more?",
+    # To say it again the same way is to be misheard the same way. Spelled out, it is another chance.
+    # One question at a time: people stop for breath after the letters. need_birth_date comes next.
+    "no_match": "I couldn't match those details. Could you spell your last name for me, letter by letter?",
     # The same for everybody we could not find (R7): no such person, or the wrong birth date.
     "new_patient": "I still couldn't find you. Are you a new patient who would like to register?",
     "new_or_not": "Sorry, I didn't get that. Are you new to the clinic? Please say yes or no.",
-    "need_phone": "Okay, let's get you registered. What's the best phone number to reach you?",
+    "spell_first": "Okay, let's get you registered. Please spell your first name for me, letter by letter.",
+    "spell_first_again": "Let's go letter by letter. How do you spell your first name?",
+    "spell_last": "Thanks. And your last name, letter by letter?",
+    "spell_last_again": "Sorry, letter by letter, please. How do you spell your last name?",
+    "born_again": "What's your date of birth? Please say the month by its name.",
+    "need_phone": "Thanks. What's the best phone number to reach you?",
     "phone_again": (
         "Sorry, I need all ten digits of your phone number. Could you say them slowly, one at a time?"
     ),
+    "what_is_wrong": "Sorry about that. What should I change: your name, your date of birth or your phone number?",
     "registered": "Thanks, you're registered.",
     # Nobody is put through to anyone. The front desk gets a job with the reason, and calls them back.
     "register_later": (
@@ -103,8 +111,14 @@ def booked(slot: Slot) -> str:
 
 
 def details(new: Patient) -> str:
-    """What the clinic has now written down about somebody who is new. They say if it is right."""
+    """What the clinic has now written down about somebody who is new. They say if it is right. Gowda and Gauda sound
+    the same, so the names are spelled too."""
     n = new.phone
     phone = ", ".join(" ".join(part) for part in (n[:-7], n[-7:-4], n[-4:]) if part)
     born = f"{new.born:%B} {new.born.day}, {new.born.year}"
-    return f"I've written down {new.name}, born {born}, phone number {phone}. Is that right?"
+    first, last = (f"{name}, {letter_by_letter(name)}" for name in (new.first_name, new.last_name))
+    return f"I've written down {first}. {last}. Born {born}, phone number {phone}. Is that right?"
+
+
+def letter_by_letter(name: str) -> str:
+    return " ".join(c for c in name.upper() if c.isalpha())

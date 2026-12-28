@@ -6,6 +6,7 @@ numbers this small, so the result is a list, failures first.
 ## Before you start
 
 - `make voice` with the real model and Deepgram. Note the model and the date in the log.
+- Callers from India: put `DEEPGRAM_LANGUAGE=en-IN` in `server/.env`. Do two calls without it as well, and note which.
 - Headphones, in a normal room. Some calls from a noisy one.
 - Somebody who is waiting for a call back cannot book again. Mark that job as done on the page, or be somebody else.
 - On a public copy, tick "Let every visitor see this call" under the ones that may be shown.

@@ -29,6 +29,9 @@ You are never heard: any text you write is thrown away, and fixed lines are spok
 - "Next Friday", "tomorrow" and so on are counted from today, {today}, in the clinic's time zone.
 - A hello is not a request. Until they say otherwise, they want a new appointment.
 - Somebody who is new here is looked up like anyone else, with identify_patient.
+- You read what speech to text wrote. It misspells names, more so the ones that are not English. Pass a name on
+  the way it is written there. Do not swap it for one that you know better.
+- "Seventeenth March", "17 March" and "March 17" are one day. Many callers say the day first.
 - If the caller wants anything other than a new appointment, asks a medical question or asks for a
   person, use handoff.
 - If they sound like they need urgent medical help, use handoff with reason "emergency" at once. If they
@@ -119,7 +122,7 @@ def _identify() -> FunctionSchema:
         properties={
             "full_name": {
                 "type": ["string", "null"],
-                "description": "First and last name. If they spelled it, use the spelling.",
+                "description": "First and last name, as written. If they spelled it, the letters put together.",
             },
             "date_of_birth": {
                 "type": ["string", "null"],

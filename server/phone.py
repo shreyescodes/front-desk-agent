@@ -34,7 +34,7 @@ from core.desk import ALARMS, Desk, Spoken
 from server.model import tools_for
 
 # Told to the client once played. Tests wait for these: a yes before the read-back is over does not count.
-REPORTED = {"read_back", "ask_again", "booked", "unconfirmed", "taken", *ALARMS}
+REPORTED = {"read_back", "ask_again", "booked", "unconfirmed", "taken", "details", *ALARMS}
 # People and machines need 0.05 to 0.08 seconds for a letter. Sound for less than this was not the whole line.
 SECONDS_PER_LETTER = 0.04
 

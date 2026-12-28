@@ -6,7 +6,7 @@ from typing import Any
 
 from core.booking import Bookings
 from core.clinic import ClinicDown, Patient, Reply, Slot
-from core.desk import ALARMS, Desk, Handled, Spoken
+from core.desk import A_BEAT, ALARMS, Desk, Handled, Spoken
 from core.store import MemoryStore
 from tests.world import DOCTORS, PATIENTS, Time, breathe
 
@@ -31,10 +31,6 @@ class QuietClinic:
 
     async def doctors(self) -> Any:
         return DOCTORS
-
-    async def find_patients(self, name: str, born: date) -> list[Patient]:
-        await self._answer()
-        return [p for p in PATIENTS if p.born == born and p.name == name]
 
     async def born_on(self, born: date) -> list[Patient]:
         await self._answer()
@@ -127,6 +123,11 @@ class Phone:
             done = job.result()
         await breathe()
         return done
+
+    async def tell_and_wait(self, words: str) -> None:
+        """They say it and stop talking, for long enough that it was no breath."""
+        await self.tell(words)
+        await self.time.advance(A_BEAT)
 
     async def up_to_the_read_back(self) -> None:
         await self.tell(MARIA, "identify_patient", **WHO)

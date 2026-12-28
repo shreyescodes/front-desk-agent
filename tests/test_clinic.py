@@ -70,13 +70,11 @@ async def test_late_means_late(clinic_url: str, http: httpx.AsyncClient) -> None
     assert await clinic.has_booking(who, slot)
 
 
-async def test_search_needs_the_right_name_and_birth_date(clinic_url: str) -> None:
-    clinic = HttpClinic(clinic_url)
-    assert await clinic.find_patients("maria LOPEZ", date(1985, 3, 5)) == [
-        Patient(1, "Maria", "Lopez", date(1985, 3, 5))
-    ]
-    assert await clinic.find_patients("James OBrien", date(2001, 6, 2))
-    assert await clinic.find_patients("Maria Lopez", date(1985, 3, 6)) == []
+async def test_patients_are_found_by_birth_date(clinic_url: str) -> None:
+    """Which of them is calling is not for the clinic's system to say (core/names.py)."""
+    clinic, maria = HttpClinic(clinic_url), Patient(1, "Maria", "Lopez", date(1985, 3, 5))
+    assert maria in await clinic.born_on(date(1985, 3, 5))
+    assert maria not in await clinic.born_on(date(1985, 3, 6))
 
 
 def test_nine_in_the_morning_survives_the_clocks_changing() -> None:
@@ -90,10 +88,9 @@ async def test_somebody_new_is_written_down_and_taken_out_again(clinic_url: str)
     clinic, born = HttpClinic(clinic_url), date(1987, 3, 17)
     made = await clinic.register("Suresh", "Hegde", born, "9845067890")
     assert (made.name, made.born, made.phone) == ("Suresh Hegde", born, "9845067890")
-    assert [p.id for p in await clinic.find_patients("suresh hegde", born)] == [made.id]
     assert made.id in [p.id for p in await clinic.born_on(born)]
     assert await clinic.unregister(made.id) is True
-    assert await clinic.find_patients("suresh hegde", born) == []
+    assert made.id not in [p.id for p in await clinic.born_on(born)]
     assert await clinic.unregister(made.id) is False
 
 

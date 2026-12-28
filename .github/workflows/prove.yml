@@ -6,7 +6,7 @@ concurrency: { group: "prove-${{ github.ref }}", cancel-in-progress: true }
 permissions: { contents: read }
 
 jobs:
-  prove: # is it safe? 600 tests, 20,000 simulated bad days, 12 clinic failures against the bot that ships
+  prove: # is it safe? 1,000 tests, 20,000 simulated bad days, 12 clinic failures against the bot that ships
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

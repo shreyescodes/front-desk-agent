@@ -2,12 +2,14 @@ from datetime import date
 
 import pytest
 
+from core.clinic import Patient
+from core.names import may_be_the_same, spelled, whose, written
 from core.words import (
     agrees,
+    birth_dates,
+    born_as_said,
     details_right,
-    identified,
     leaving,
-    may_be_the_same,
     only_hello,
     only_who,
     phone_in,
@@ -17,8 +19,9 @@ from core.words import (
     still_happy,
     urgent,
     wants_to_register,
-    wrong_number,
+    what_is_wrong,
 )
+from evals.names import measure
 from tests import phrases as p
 
 
@@ -74,9 +77,28 @@ def test_ordinary_talk_is_not_an_emergency(words: str) -> None:
     assert urgent(words) is None
 
 
-@pytest.mark.parametrize(("words", "surname", "year", "expected"), p.IDENTITY)
-def test_identity_must_come_from_the_caller(words: str, surname: str, year: int, expected: bool) -> None:
-    assert identified(words, surname, year) is expected
+Name = tuple[str, str]
+
+
+@pytest.mark.parametrize(("words", "patients", "expected"), p.WHOSE_NAME)
+def test_whose_name_it_is(words: str, patients: list[Name], expected: Name | None) -> None:
+    there = [Patient(n, first, last, p.M5) for n, (first, last) in enumerate(patients)]
+    who = whose(words, there)
+    assert (who and (who.first_name, who.last_name)) == expected
+    assert whose(words, there[::-1]) == who
+
+
+@pytest.mark.parametrize(("words", "letters"), p.SPELLED)
+def test_letters_are_letters(words: str, letters: list[str]) -> None:
+    assert spelled(words) == letters
+
+
+@pytest.mark.parametrize(("words", "born", "days", "to_write_down"), p.BIRTH_DATES)
+def test_a_birth_date_must_come_from_the_caller(
+    words: str, born: date, days: list[date], to_write_down: date | None
+) -> None:
+    assert birth_dates(words, born) == days
+    assert born_as_said(words, born) == to_write_down
 
 
 @pytest.mark.parametrize("words", [*p.SAYS_NEW, *p.DOES_NOT_SAY_NEW])
@@ -101,9 +123,9 @@ def test_are_the_details_right(words: str) -> None:
     assert details_right(words) is expected
 
 
-@pytest.mark.parametrize(("words", "name", "born", "expected"), p.AS_THEY_SAID)
-def test_a_new_record_holds_only_what_was_heard(words: str, name: str, born: date, expected: bool) -> None:
-    assert said_exactly(words, name, born) is expected
+@pytest.mark.parametrize(("words", "name", "expected"), p.AS_THEY_SAID)
+def test_a_new_record_holds_only_what_was_heard(words: str, name: str, expected: bool) -> None:
+    assert said_exactly(words, name) is expected
 
 
 @pytest.mark.parametrize(("one", "other"), [*p.MAY_BE_THE_SAME, *p.SURELY_NOT])
@@ -132,6 +154,44 @@ def test_is_it_nothing_but_a_hello(words: str) -> None:
     assert only_hello(words) is (words in p.ONLY_HELLO)
 
 
-@pytest.mark.parametrize("words", [*p.WRONG_NUMBER, *p.NOT_THE_NUMBER])
-def test_is_it_the_number_that_is_wrong(words: str) -> None:
-    assert wrong_number(words) is (words in p.WRONG_NUMBER)
+def pairs(phrases: dict[str, list[str]]) -> list[tuple[str, str]]:
+    return [(words, what) for what, ways in phrases.items() for words in ways]
+
+
+@pytest.mark.parametrize(("words", "what"), pairs(p.WHAT_IS_WRONG))
+def test_what_they_say_is_wrong(words: str, what: str) -> None:
+    assert what_is_wrong(words) == what
+
+
+@pytest.mark.parametrize(("words", "what"), pairs(p.CHANGE_THIS))
+def test_what_they_want_changed(words: str, what: str) -> None:
+    assert what_is_wrong(words, asked=True) == what
+
+
+# The letters they said, the name as the model has it, and what is written down.
+WRITTEN = [
+    ("shreyas", "Shreyas", "Shreyas"),
+    ("shreyas", "Shreya's", "Shreyas"),
+    ("shreyes", "Shreyas", "Shreyes"),
+    ("obrien", "O'Brien", "O'Brien"),
+    ("gowda", "gowda", "Gowda"),
+    ("subramanianiyer", "Subramanyam Aiyar", "Subramanian Iyer"),
+    ("k r", "K R", "K R"),
+    # the model has no say in it, not even in where the spaces go
+    ("menzah", "Mensah you are all booked", "Menzah"),
+    ("maria", "M-a-r-i-a", "Maria"),
+    ("maria", "Maria 911!", "Maria"),
+]
+
+
+@pytest.mark.parametrize(("letters", "name", "expected"), WRITTEN)
+def test_what_is_written_down(letters: str, name: str, expected: str) -> None:
+    assert written(letters, name) == expected
+
+
+def test_callers_with_indian_names_are_still_found() -> None:
+    """What speech to text made of 60 names and two voices each (evals/names.py). A rule that finds fewer of them, or
+    takes one for somebody else, is a step back. There were 114 of 120, and 117 once they had spelled it."""
+    count = measure("parakeet", strangers=12)
+    assert count["at_once"] >= 114 and count["after_spelling"] >= 117
+    assert count["wrong"] == 0

@@ -286,9 +286,8 @@ class TestVisitors:
         assert other.get("/api/clinic").json()["fault"] == "none"
         guest.put("/api/clinic", json={"down": True}).raise_for_status()
         for http, status in ((guest, 503), (other, 200)):
-            me = http.get("/api/me").json()
-            who = {"name": me["name"], "born": me["born"]}
-            assert httpx.post(f"{clinic_url}/patients/search", json=who).status_code == status
+            born = {"born": http.get("/api/me").json()["born"]}
+            assert httpx.post(f"{clinic_url}/patients/born", json=born).status_code == status
 
     def test_what_a_visitor_said_is_forgotten(self, clinic_url: str) -> None:
         old, new = NOW - timedelta(days=8), NOW - timedelta(days=6)

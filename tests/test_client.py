@@ -51,7 +51,7 @@ async def test_an_answer_we_cannot_read_is_no_answer(body: Any) -> None:
     broken = always(body)
     for question in (
         broken.has_booking(1, SLOT),
-        broken.find_patients("Maria Lopez", date(1985, 3, 5)),
+        broken.born_on(date(1985, 3, 5)),
         broken.open_slots(START, START + timedelta(days=1), None),
         broken.doctors(),
     ):

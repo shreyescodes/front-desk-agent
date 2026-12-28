@@ -11,6 +11,7 @@ from core.clinic import ClinicDown, Reply
 from core.desk import MODEL_PATIENCE, SECOND_THOUGHTS
 from core.store import MemoryStore
 from tests.phone import MARIA, TUESDAY, WHO, Phone
+from tests.world import PATIENTS
 
 
 def jobs(phone: Phone) -> str:
@@ -52,6 +53,59 @@ async def test_nobody_can_find_out_who_is_a_patient(phone: Phone) -> None:
     assert heard[0] == heard[1] == ["greeting", "no_match", "new_patient"]
 
 
+async def test_a_name_that_speech_to_text_got_wrong_is_still_found(phone: Phone) -> None:
+    """The clinic has Priya Raman. Nobody hears it spelled like that."""
+    misheard = {"full_name": "Pria Rahman", "date_of_birth": "1990-07-21"}
+    await phone.tell("Hi, this is Pria Rahman, born 21st July 1990.", "identify_patient", **misheard)
+    assert phone.said() == ["found"]
+    assert phone.desk.policy.patient == PATIENTS[2]
+
+
+async def test_the_letters_find_somebody_whose_name_was_lost(phone: Phone) -> None:
+    lost = {"full_name": "James Oh Brain", "date_of_birth": "2001-06-02"}
+    await phone.tell("This is Chains Overeign, 2nd June 2001.", "identify_patient", **lost)
+    assert phone.said() == ["no_match"]  # which asks them to spell it
+    spelled = {"full_name": "James Obrien", "date_of_birth": "2001-06-02"}
+    await phone.tell("James. O, B, R, I, E, N. 2nd June 2001.", "identify_patient", **spelled)
+    assert phone.said() == ["found"]
+
+
+async def test_who_stops_for_breath_after_the_letters_is_not_a_second_miss(phone: Phone) -> None:
+    """From a spoken call. The letters alone were taken for the whole second try, and the birth date that came a second
+    later for the answer to "are you new?"."""
+    await phone.tell("This is James Oh Brain, 6th February 2001.", "identify_patient", full_name="James Oh Brain",
+                     date_of_birth="2001-02-06")  # fmt: skip
+    await phone.tell(
+        "O, B, R, I, E, N.", "identify_patient", full_name="James Obrien", date_of_birth="2001-02-06"
+    )
+    assert phone.said() == ["no_match", "need_birth_date"]
+    await phone.tell(
+        "2nd June 2001.", "identify_patient", full_name="James Obrien", date_of_birth="2001-06-02"
+    )
+    assert phone.said() == ["found"]
+
+
+async def test_who_only_spells_is_asked_for_the_birth_date_once(phone: Phone) -> None:
+    await phone.tell(NOBODY, "identify_patient", **NOBODYS)
+    await phone.tell("A T A L L.", "identify_patient", **NOBODYS)
+    await phone.tell("I told you already.", "identify_patient", **NOBODYS)
+    assert phone.said() == ["no_match", "need_birth_date", "new_patient"]
+
+
+async def test_day_first_or_month_first(phone: Phone) -> None:
+    """2/6/2001 is February 6 to the model and the second of June to most of the world."""
+    american = {"full_name": "James O'Brien", "date_of_birth": "2001-02-06"}
+    await phone.tell("James O'Brien, two six two thousand one. 2/6/2001.", "identify_patient", **american)
+    assert phone.said() == ["found"]
+
+
+async def test_a_list_of_names_does_not_find_a_patient(phone: Phone) -> None:
+    """R7. The model passes on one name, and that one has to fit as well."""
+    many = "Is it Anna Smith? Peter Jones? Maria Lopez? Wei Chen? Born March 5th, 1985."
+    await phone.tell(many, "identify_patient", full_name="Anna Smith", date_of_birth="1985-03-05")
+    assert phone.said() == ["no_match"]
+
+
 NOBODY = "This is Nobody Atall, March 5th, 1985."
 NOBODYS = {"full_name": "Nobody Atall", "date_of_birth": "1985-03-05"}
 
@@ -62,10 +116,17 @@ async def no_match_twice(phone: Phone) -> None:
     assert phone.said() == ["no_match", "new_patient"]
 
 
-async def up_to_the_details(phone: Phone) -> None:
+async def up_to_the_phone(phone: Phone) -> None:
+    """New here, and both names are spelled."""
     await no_match_twice(phone)
     await phone.tell("Yes please.", "identify_patient", **WHO)  # the model cannot try a third name
-    assert phone.said() == ["need_phone"]
+    await phone.tell("N O B O D Y")
+    await phone.tell("A-T-A-L-L.")
+    assert phone.said() == ["spell_first", "spell_last", "need_phone"]
+
+
+async def up_to_the_details(phone: Phone) -> None:
+    await up_to_the_phone(phone)
     await phone.tell("It's 984 506 7890.")
     assert phone.said() == ["details"]
 
@@ -73,7 +134,8 @@ async def up_to_the_details(phone: Phone) -> None:
 async def test_a_new_patient_is_registered_and_then_books(phone: Phone) -> None:
     await up_to_the_details(phone)
     assert phone.queue[-1].text == (
-        "I've written down Nobody Atall, born March 5, 1985, phone number 9 8 4, 5 0 6, 7 8 9 0. Is that right?"
+        "I've written down Nobody, N O B O D Y. Atall, A T A L L. Born March 5, 1985, "
+        "phone number 9 8 4, 5 0 6, 7 8 9 0. Is that right?"
     )
     await phone.listen()
     assert phone.desk.policy.patient is None  # not before they say so
@@ -91,11 +153,62 @@ async def test_a_new_patient_is_registered_and_then_books(phone: Phone) -> None:
     assert [who for who, _ in phone.clinic.booked] == [made.id]
 
 
-async def test_details_that_are_wrong_are_taken_out_again(phone: Phone) -> None:
+async def test_a_wrong_name_is_put_right_on_the_call(phone: Phone) -> None:
+    """The letters in the same breath, for one name only. The other one, the birth date and the number stay."""
+    await up_to_the_details(phone)
+    await phone.listen()
+    await phone.tell("No, it's A T A L, one L.")
+    assert phone.said() == ["details"]
+    [made] = phone.clinic.registered  # one record, not two
+    assert (made.name, made.born, made.phone) == ("Nobody Atal", date(1985, 3, 5), "9845067890")
+    await phone.listen()
+    await phone.tell("Yes, that's right.")
+    assert phone.said() == ["registered"]
+
+
+async def test_a_name_that_is_wrong_is_spelled_again(phone: Phone) -> None:
     await up_to_the_details(phone)
     await phone.listen()
     await phone.tell("No, that's not my name.")
-    assert phone.said() == ["check_details"]
+    assert phone.said() == ["spell_first_again"]
+    assert phone.clinic.registered == []
+    await phone.tell("N O B O D I E")
+    await phone.tell("A T A L L")
+    assert phone.said() == ["spell_last", "details"]  # they have given their number, and are not asked again
+    assert [p.name for p in phone.clinic.registered] == ["Nobodie Atall"]
+
+
+@pytest.mark.parametrize("words", ["No, I was born on the 6th of March 1985.", "Yes, but 6 March 1985."])
+async def test_a_wrong_birth_date_is_put_right_on_the_call(phone: Phone, words: str) -> None:
+    await up_to_the_details(phone)
+    await phone.listen()
+    await phone.tell(words)
+    assert phone.said() == ["details"]
+    assert [p.born for p in phone.clinic.registered] == [date(1985, 3, 6)]
+
+
+async def test_a_plain_no_is_asked_what_it_is_about(phone: Phone) -> None:
+    """The record stays until we know. If the line dies here, it is on the front desk's list."""
+    await up_to_the_details(phone)
+    await phone.listen()
+    await phone.tell("No.")
+    assert phone.said() == ["what_is_wrong"]
+    await phone.listen()
+    await phone.tell("The date of birth.")
+    assert phone.said() == ["born_again"]
+    assert phone.clinic.registered == []
+    await phone.tell("Sixth of March, nineteen eighty five.")
+    assert phone.said() == ["details"]
+    assert [p.born for p in phone.clinic.registered] == [date(1985, 3, 6)]
+
+
+async def test_details_that_nobody_can_put_right_are_taken_out_again(phone: Phone) -> None:
+    await up_to_the_details(phone)
+    await phone.listen()
+    await phone.tell("No.")
+    await phone.listen()
+    await phone.tell("No, that's wrong.")
+    assert phone.said() == ["what_is_wrong", "check_details"]
     assert phone.clinic.registered == []
     await phone.listen()
     assert phone.hung_up
@@ -107,7 +220,7 @@ async def test_wrong_details_that_cannot_be_taken_out_are_somebodys_job(phone: P
     await up_to_the_details(phone)
     await phone.listen()
     phone.clinic.down = True
-    await phone.tell("No, that's wrong.")
+    await phone.tell("No, my name is wrong.")
     assert phone.said() == ["check_details"]
     await phone.desk.ended()
     assert f"new patient {phone.clinic.registered[0].id}" in jobs(phone)
@@ -133,13 +246,12 @@ async def test_a_line_that_dies_on_the_details_leaves_a_job(phone: Phone) -> Non
 
 async def test_nobody_is_registered_twice(phone: Phone) -> None:
     """They go on talking while the clinic is slow. It is one registration, and it says what it is waiting for."""
-    await no_match_twice(phone)
-    await phone.tell("Yes please.")
+    await up_to_the_phone(phone)
     phone.clinic.takes = 0.4
     await phone.tell("984 506 7890.")
     await phone.tell("984 506 7890.")
     await phone.time.advance(5)
-    assert phone.said() == ["need_phone", "still_waiting", "details"]
+    assert phone.said() == ["still_waiting", "details"]
     assert len(phone.clinic.registered) == 1
 
 
@@ -148,46 +260,148 @@ async def test_a_name_the_caller_did_not_say_is_not_written_down(phone: Phone) -
     for _ in range(2):
         await phone.tell(NOBODY, "identify_patient", **NOBODYS | {"full_name": "Nobody Atall Youarebooked"})
     await phone.tell("Yes.")
-    assert phone.said() == ["no_match", "new_patient", "register_later"]
+    for _ in range(2):
+        await phone.tell("Just write it the usual way.")
+    assert phone.said() == ["no_match", "new_patient", "spell_first", "spell_first_again", "register_later"]
     await phone.desk.ended()
     assert phone.clinic.registered == [] and "register them" in jobs(phone)
 
 
+async def test_who_will_not_spell_is_written_down_the_way_we_heard_it(phone: Phone) -> None:
+    """Asked twice for each name. It was heard letter by letter as it is, and they still hear it spelled out."""
+    await no_match_twice(phone)
+    await phone.tell("Yes.")
+    for _ in range(4):
+        await phone.tell("Just write it the usual way.")
+    await phone.tell("984 506 7890.")
+    assert phone.said() == [
+        "spell_first", "spell_first_again", "spell_last", "spell_last_again", "need_phone", "details"
+    ]  # fmt: skip
+    assert [p.name for p in phone.clinic.registered] == ["Nobody Atall"]
+
+
 async def test_somebody_who_may_be_there_already_is_not_registered_again(phone: Phone) -> None:
-    """R6 would be worth nothing if one misheard letter made a new patient of somebody who still waits for a call.
+    """R6 would be worth nothing if one misheard name made a new patient of somebody who still waits for a call.
     They hear what anybody hears whom we cannot register (R7)."""
     for _ in range(2):
-        lopes = {"full_name": "Maria Lopes", "date_of_birth": "1985-03-05"}
-        await phone.tell("This is Maria Lopes, March 5th, 1985.", "identify_patient", **lopes)
-    await phone.tell("Yes.")
-    await phone.tell("984 506 7890.")
-    assert phone.said() == ["no_match", "new_patient", "need_phone", "register_later"]
+        ana = {"full_name": "Ana Lopez", "date_of_birth": "1985-03-05"}
+        await phone.tell("This is Ana Lopez, March 5th, 1985.", "identify_patient", **ana)
+    for words in ("Yes.", "A N A", "L O P E Z", "984 506 7890."):
+        await phone.tell(words)
+    assert phone.said()[-2:] == ["need_phone", "register_later"]
     await phone.desk.ended()
     assert phone.clinic.registered == [] and "may be patient 1" in jobs(phone)
 
 
-async def test_no_phone_number_no_record(phone: Phone) -> None:
+async def test_a_misheard_name_is_written_down_the_way_it_is_spelled(phone: Phone) -> None:
+    gora = {"full_name": "Shreya's Gora", "date_of_birth": "1999-01-19"}
+    for _ in range(2):
+        await phone.tell("I'm Shreya's Gora, 19th January 1999.", "identify_patient", **gora)
+    for words in ("Yes.", "S H R E Y A S", "G for Goa, O, W, D for Delhi, A", "984 506 7890."):
+        await phone.tell(words)
+    assert phone.said()[-1] == "details"
+    assert [p.name for p in phone.clinic.registered] == ["Shreyas Gowda"]
+
+
+async def test_a_breath_in_the_middle_of_a_name(phone: Phone) -> None:
+    """The rest of the first name comes when we have already asked for the last one."""
+    venky = {"full_name": "Venkatesh Hegde", "date_of_birth": "1999-01-19"}
+    for _ in range(2):
+        await phone.tell("Venkatesh Hegde, 19th January 1999.", "identify_patient", **venky)
+    for words in ("Yes.", "V E N", "K A T E", "S H.", "H E G D E"):
+        await phone.tell(words)
+    assert phone.said()[2:] == ["spell_first", "spell_last", "spell_last", "need_phone"]
+    new = phone.desk.policy.newcomer
+    assert new and (new.first, new.last) == ("Venkatesh", "Hegde")
+
+
+async def test_who_spells_it_again_and_again_is_not_written_down_as_all_of_it(phone: Phone) -> None:
+    """The simulation registered a Lobezlopezlobezi."""
+    zebra = {"full_name": "Zebra Crossing", "date_of_birth": "1985-05-13"}
+    for _ in range(2):
+        await phone.tell("Zebra Crossing, 13th May 1985.", "identify_patient", **zebra)
+    for words in (
+        "Yes.",
+        "J A M E S",
+        "I told you.",
+        "I told you.",
+        "L O P E Z",
+        "L O B E Z",
+        "L O P E Z",
+        "I told you.",
+    ):
+        await phone.tell(words)
+    await phone.tell("What?")
+    new = phone.desk.policy.newcomer
+    assert new and (new.first, new.last) == ("James", "Lopez")
+
+
+async def test_a_breath_is_no_space(phone: Phone) -> None:
+    """Not "Ven Kathesh". They spell it another way than we heard it, in two halves."""
+    for _ in range(2):
+        await phone.tell("Ben Cartesh, 13th May 1985.", "identify_patient", full_name="Ben Cartesh",
+                         date_of_birth="1985-05-13")  # fmt: skip
+    await phone.tell("Yes.")
+    await phone.tell("I told you.")
+    await phone.tell("V E N")
+    await phone.tell("K A T H E S H")
+    new = phone.desk.policy.newcomer
+    assert new and new.first in ("Ven", "Venkathesh")
+    assert " " not in new.first + new.last
+
+
+async def test_both_names_in_one_go(phone: Phone) -> None:
     await no_match_twice(phone)
     await phone.tell("Yes.")
-    await phone.tell("nine eight four five zero six")  # a breath in the middle of a number
-    assert phone.said() == ["need_phone", "phone_again"]
+    await phone.tell("N O B O D Y A T A L L")
+    assert phone.said() == ["spell_first", "need_phone"]
+
+
+async def test_letters_that_do_not_sound_like_the_name_are_asked_for_again(phone: Phone) -> None:
+    """Then the letters count: it is the name that we misheard."""
+    await no_match_twice(phone)
+    await phone.tell("Yes.")
+    await phone.tell_and_wait("R A V I")
+    await phone.tell("R A V I")
+    assert phone.said() == ["spell_first", "spell_first_again", "spell_last"]
+    assert phone.desk.policy.newcomer and phone.desk.policy.newcomer.first == "Ravi"
+
+
+async def test_a_birth_date_that_could_be_two_days_is_asked_for_by_month(phone: Phone) -> None:
+    for _ in range(2):
+        nobody = {"full_name": "Nobody Atall", "date_of_birth": "1985-03-05"}
+        await phone.tell("Nobody Atall, 3/5/1985.", "identify_patient", **nobody)
+    for words in ("Yes.", "N O B O D Y", "A T A L L"):
+        await phone.tell(words)
+    assert phone.said()[2:] == ["spell_first", "spell_last", "born_again"]
+    await phone.tell("Third of May 1985.")
+    assert phone.said() == ["need_phone"]
+    assert phone.desk.policy.newcomer and phone.desk.policy.newcomer.born == date(1985, 5, 3)
+
+
+async def test_no_phone_number_no_record(phone: Phone) -> None:
+    await up_to_the_phone(phone)
+    await phone.tell("nine eight four")  # people say it in groups, with a breath in between
+    await phone.time.advance(0.5)
+    await phone.tell("five zero six")
+    await phone.time.advance(0.5)
+    assert phone.said() == []
     await phone.tell("seven eight nine zero")
     assert phone.said() == ["details"]
     other = Phone()
-    await no_match_twice(other)
-    for words in ("Yes.", "What?", "I don't have one."):
+    await up_to_the_phone(other)
+    for words in ("What?", "I don't have one."):
         await other.tell(words)
-    assert other.said() == ["need_phone", "phone_again", "register_later"]
+    assert other.said() == ["phone_again", "register_later"]
     assert other.clinic.registered == []
 
 
 async def test_a_country_code_is_not_the_end_of_the_number(phone: Phone) -> None:
     """A real call: nine digits, then "plus 91". We wrote down eleven digits that nobody had said in that order."""
-    await no_match_twice(phone)
-    await phone.tell("Yes.")
-    await phone.tell("984 506 789")
-    await phone.tell("Plus 9 1.")
-    assert phone.said() == ["need_phone", "phone_again", "phone_again"]
+    await up_to_the_phone(phone)
+    await phone.tell_and_wait("984 506 789")
+    await phone.tell_and_wait("Plus 9 1.")
+    assert phone.said() == ["phone_again", "phone_again"]
     assert phone.clinic.registered == []
     await phone.tell("984 506 7890.")
     assert phone.said() == ["details"]
@@ -195,21 +409,19 @@ async def test_a_country_code_is_not_the_end_of_the_number(phone: Phone) -> None
 
 
 async def test_the_pieces_are_forgotten_once_they_have_heard_us_ask_for_all_of_it(phone: Phone) -> None:
-    await no_match_twice(phone)
-    await phone.tell("Yes.")
-    await phone.tell("984 506")
+    await up_to_the_phone(phone)
+    await phone.tell_and_wait("984 506")
     await phone.listen()
-    await phone.tell("984 506 789")  # misheard again: 6 and 9 digits, which are not a number of 15
-    assert phone.said() == ["need_phone", "phone_again", "phone_again"]
+    await phone.tell_and_wait("984 506 789")  # misheard again: 6 and 9 digits, which are not a number of 15
+    assert phone.said() == ["phone_again", "phone_again"]
     assert phone.clinic.registered == []
 
 
 async def test_somebody_whose_number_is_never_heard_is_called_back_in_the_end(phone: Phone) -> None:
-    await no_match_twice(phone)
-    await phone.tell("Yes.")
+    await up_to_the_phone(phone)
     for _ in range(4):
         await phone.listen()
-        await phone.tell("984 506")
+        await phone.tell_and_wait("984 506")
     assert phone.said()[-1] == "register_later"
     assert phone.clinic.registered == []
 
@@ -265,10 +477,9 @@ async def test_a_clinic_that_does_not_answer_may_still_have_made_the_record(phon
         raise ClinicDown
 
     phone.clinic.register = and_lose_the_reply  # type: ignore[method-assign]
-    await no_match_twice(phone)
-    await phone.tell("Yes.")
+    await up_to_the_phone(phone)
     await phone.tell("984 506 7890.")
-    assert phone.said() == ["need_phone", "register_later"]
+    assert phone.said() == ["register_later"]
     await phone.desk.ended()
     assert "look if there is a record" in jobs(phone)
 
@@ -306,7 +517,7 @@ async def test_who_says_they_are_new_is_not_asked_twice(phone: Phone) -> None:
     await phone.tell("Hi, I'm a new patient. Can I book a checkup?", "identify_patient", **nobody)
     assert phone.said() == ["need_identity"]
     await phone.tell(NOBODY, "identify_patient", **NOBODYS)
-    assert phone.said() == ["need_phone"]
+    assert phone.said() == ["spell_first"]
     other = Phone()
     await other.tell(f"I'm a new patient. {MARIA}", "identify_patient", **WHO)
     assert other.said() == ["found"]

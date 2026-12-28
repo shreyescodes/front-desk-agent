@@ -8,7 +8,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from functools import partial
 from typing import Any
@@ -16,16 +16,17 @@ from typing import Any
 from core import lines
 from core.booking import Bookings, describe
 from core.clinic import Clinic, ClinicDown, Doctor, Patient, Slot
-from core.policy import LONGEST_CALL, NEWCOMER, NO_ANSWER, Policy, Result, State
+from core.names import may_be_the_same, name_words, spelled, spelled_names, whose
+from core.policy import LONGEST_CALL, NEWCOMER, NO_ANSWER, TELL_US, Newcomer, Policy, Result, State
 from core.store import AlreadyOpen, Attempt, Store
 from core.when import CLINIC_TZ, Clock, spoken, window
 from core.words import (
     a_piece,
+    birth_date_in,
+    birth_dates,
+    born_as_said,
     has_yes,
-    identified,
     leaving,
-    may_be_the_same,
-    not_a_relative,
     only_hello,
     only_who,
     phone_in,
@@ -34,7 +35,7 @@ from core.words import (
     says_new,
     still_happy,
     urgent,
-    wrong_number,
+    what_is_wrong,
 )
 
 log = logging.getLogger("frontdesk.desk")
@@ -42,7 +43,7 @@ log = logging.getLogger("frontdesk.desk")
 # Seconds between "yes" and sending, so that "yes... actually no" can still stop it. It costs nothing: the
 # caller is listening to "one moment while I send that to the clinic", which takes longer to say.
 SECOND_THOUGHTS = 1.5
-A_BEAT = 1.0  # seconds before asking for a missing name or birth date: they may only be breathing
+A_BEAT = 1.0  # seconds before asking for what is missing: they may only be breathing
 FILLER_AFTER = 1.0  # seconds of silence before we say we are checking
 STILL_WAITING_EVERY = 6.0
 MODEL_PATIENCE = 8.0  # a model that has not answered by now is not going to save this call
@@ -107,12 +108,16 @@ class Desk:
         self._ended = False
         # What the caller said.
         self._all_words = ""  # in the whole call, to check who they said they are
+        self._second_try = ""  # what they said since we asked them to spell it
         self._last_words = ""  # the turn before this one: "I'm having chest" (a breath) "pains"
         self._since_we_spoke = ""  # everything that we have not answered yet
         self._since_asked = ""  # since we last asked "shall I book it?", to check what they answered
         self._number = ""  # since we first asked for a phone number, to tell it from a time or a day
-        self._pieces = ""  # since they last heard us ask for one: people stop for breath halfway
-        self._phone = ""  # the number that we wrote down
+        self._pieces = list[str]()  # since they last heard us ask: people stop for breath halfway
+        self._heard_as = (
+            "",
+            "",
+        )  # their first and last name, as the model wrote them. Only ever compared with
         self._turn = 0
         self._found_in = -1  # the turn in which we found out who they are
         self._talking = False  # they are in the middle of saying something
@@ -177,6 +182,7 @@ class Desk:
         self._cut, self._noises = [], 0
         said_yes, self._said_yes = self._said_yes, False
         self._all_words += f" {words}"
+        self._second_try += f" {words}"
         self._since_asked += f" {words}"
         self.note("caller", words=words if self._keep_words else NOT_KEPT)
         policy = self.policy
@@ -209,24 +215,24 @@ class Desk:
         policy = self.policy
         if policy.state is State.REGISTER:
             await self._say(policy.new_or_not(words))
-        elif policy.state is State.PHONE:
-            self._number += f" {words}"
-            self._pieces += f" {words}"
-            phone = phone_in(words) or phone_in(self._pieces)
-            if phone and (who := policy.registering()):
-                self._later(self._checking(self._register(*who, phone)))
+        elif policy.state in TELL_US:
+            if more := self._more_about_them(words):
+                await self._go_on(policy.told_us(more))
+            elif a_piece(words) or spelled(words):  # "984" (a breath) "506 7890"
+                self._later(self._unless_there_is_more(policy.state, a_piece(words)))
             else:
-                await self._say(policy.only_a_piece() if a_piece(words) else policy.nothing_useful())
+                await self._say(policy.nothing_useful())
         elif policy.state is State.REGISTERING:
             await self._say("still_waiting")
         else:
-            wrong = self._wrong_number(words)
-            if wrong and policy.made and policy.correcting():
-                self._number += f" {words}"
-                self._pieces = words if a_piece(words) else ""
-                self._later(self._checking(self._put_right(policy.made.id, phone_in(words))))
+            wrong = self._what_is_wrong(words)
+            if wrong == "something" and (line := policy.what_did_we_get_wrong()):
+                await self._say(line)
                 return
-            line = policy.details_answered(words, wrong)
+            if wrong and wrong != "something" and policy.made and policy.correcting():
+                self._later(self._checking(self._put_right(policy.made.id, wrong, words)))
+                return
+            line = policy.details_answered(words, bool(wrong))
             if policy.at_the_clinic and policy.made:
                 self._later(self._checking(self._take_out(policy.made.id)))
             await self._say(line)
@@ -236,22 +242,86 @@ class Desk:
                 self._found_in = self._turn
                 self._ask_the_model()
 
-    def _wrong_number(self, words: str) -> bool:
-        """Any other number than the one we wrote down is a no, whatever comes before it."""
-        return (phone_in(words) or self._phone) != self._phone or wrong_number(words)
+    async def _unless_there_is_more(self, state: State, digits: bool) -> None:
+        turn = self._turn
+        await self._pause(A_BEAT)
+        if self._talking or turn != self._turn or self.policy.state is not state:
+            return
+        number = state is State.PHONE and digits
+        await self._say(self.policy.only_a_piece() if number else self.policy.nothing_useful())
 
-    async def _put_right(self, patient_id: int, phone: str | None) -> None:
-        """One wrong digit is no reason to end the call. The clinic cannot change a record, so it gets a new one."""
-        line = self.policy.number_again(await self._remove(patient_id))
-        if phone and line == "phone_again" and (who := self.policy.registering()):
-            await self._register(*who, phone)
-        else:
-            await self._say(line)
+    def _more_about_them(self, words: str) -> Newcomer | None:
+        """What we asked for, if it is in there. From their own words, and nothing the model made of them."""
+        policy, who = self.policy, self.policy.newcomer
+        if not who:
+            return None
+        self._pieces.append(words)
+        so_far_said = " ".join(self._pieces)
+        if policy.state is State.PHONE:
+            self._number += f" {words}"
+            phone = phone_in(words) or phone_in(so_far_said)
+            return replace(who, phone=phone) if phone else None
+        if policy.state is State.BORN:
+            born = birth_date_in(words) or birth_date_in(so_far_said)
+            return replace(who, born=born) if born else None
+        asked, twice = who.to_spell[0], policy.asks > 0
+        so_far = who.first if asked == "last" else ""
+        for insist in (False, True)[: 1 + twice]:
+            for said in ([words], self._pieces):
+                if names := spelled_names(said, self._heard_as, asked, so_far, insist):
+                    return self._spelled(who, names)
+        return None
 
-    async def _register(self, name: str, born: date, phone: str) -> None:
-        policy, self._phone = self.policy, phone
+    def _spelled(self, who: Newcomer, names: dict[str, str]) -> Newcomer:
+        left = tuple(half for half in who.to_spell if half not in names)
+        return replace(
+            who, first=names.get("first", who.first), last=names.get("last", who.last), to_spell=left
+        )
+
+    async def _go_on(self, line: str | None) -> None:
+        """Ask for the next thing. When there is nothing left to ask, the clinic writes them down."""
+        self._pieces = []
+        if self.policy.at_the_clinic:
+            self._later(self._checking(self._register()))
+        await self._say(line)
+
+    def _what_is_wrong(self, words: str) -> str:
+        """Of what we have just read out. Any other number, name or date than ours is a no, whatever comes before it."""
+        who = self.policy.newcomer
+        if who and phone_in(words) not in (None, who.phone):
+            return "number"
+        if (
+            who
+            and (names := spelled_names([words], (who.first, who.last)))
+            and self._spelled(who, names) != who
+        ):
+            return "name"
+        if who and birth_date_in(words) not in (None, who.born):
+            return "birth date"
+        wrong = what_is_wrong(words, self.policy.asked_what)
+        if wrong == "something" and who and name_words(words, f"{who.first} {who.last}"):
+            return "name"  # "No, it's Hegde, not Agde"
+        return wrong
+
+    async def _put_right(self, patient_id: int, what: str, words: str) -> None:
+        """One wrong letter is no reason to end the call. The clinic cannot change a record, so it gets a new one."""
+        before, line = self.policy.newcomer, self.policy.ask_again(what, await self._remove(patient_id))
+        if self.policy.state in TELL_US and before:  # they may have said the right one in the same breath
+            self._pieces = []
+            names = spelled_names([words], (before.first, before.last)) if what == "name" else {}
+            more = (
+                self._spelled(replace(before, to_spell=()), names) if names else self._more_about_them(words)
+            )
+            line = self.policy.told_us(more) if more else line
+        await self._go_on(line)
+
+    async def _register(self) -> None:
+        policy, who = self.policy, self.policy.newcomer
+        if not who or not who.born:
+            return
+        name = f"{who.first} {who.last}"
         try:
-            twins = [p for p in await self._clinic.born_on(born) if may_be_the_same(name, p.name)]
+            twins = [p for p in await self._clinic.born_on(who.born) if may_be_the_same(name, p.name)]
             if policy.state is not State.REGISTERING:  # an alarm, or the call ran too long
                 return
             if twins:
@@ -259,8 +329,8 @@ class Desk:
                 line = policy.not_registered(reason)
             else:
                 policy.may_be_made = True
-                first, _, last = (name.title() if name.islower() else name).partition(" ")
-                line = policy.registered(await self._clinic.register(first, last, born, phone))
+                made = await self._clinic.register(who.first, who.last, who.born, who.phone)
+                line = policy.registered(made)
                 self.note("registered", patient_id=policy.made.id if policy.made else None)
         except ClinicDown:
             line = policy.not_registered(NO_ANSWER)
@@ -386,8 +456,8 @@ class Desk:
             self.policy.details_heard = (
                 True  # these ones, not those with the number they have put right since
             )
-        if line.key == "phone_again":
-            self._pieces = ""  # they know that we want all of it
+        if line.key.endswith("_again"):
+            self._pieces = []  # they know that we want all of it
         if line.key in RESULTS:
             self._told = True
         if line.key == "booked" and (attempt := self._attempt):  # "not confirmed" is not the same as told
@@ -438,10 +508,12 @@ class Desk:
                 return Handled("they had more to say")
             await self._say(self.policy.still_need(has_name=bool(name), has_birth_date=bool(born)))
             return Handled("not enough yet")
-        found = await self._checking(self._clinic.find_patients(name, born))
+        patient = await self._checking(self._look_up(name, born))
         if turn != self._turn:
             return Handled("the caller said something else meanwhile")
-        patient = found[0] if len(found) == 1 and self._said_so(found[0]) else None
+        if not patient and self.policy.wants_the_date_again(bool(birth_date_in(self._second_try))):
+            await self._say(self.policy.still_need(has_name=True, has_birth_date=False))
+            return Handled("half of the second try")
         if patient:  # so that the patient can see this call on their dashboard
             self.note("matched", patient_id=patient.id)
         if patient and await self._store.waiting_for_a_call(patient.id, self._clock.now()):  # R6
@@ -449,8 +521,12 @@ class Desk:
                 self.policy.hand_off("still waits for a call about another one", "already_checking")
             )
             return Handled("the front desk is already on an earlier request")
-        as_said = (name, born) if said_exactly(self._all_words, name, born) else None
-        await self._say(self.policy.matched(patient, as_said))
+        first, _, last = (name.title() if name.islower() else name).partition(" ")
+        self._heard_as = (first, last)
+        as_heard = said_exactly(self._all_words, name)  # if not, it may be the model's own invention
+        new = Newcomer(first, last, born_as_said(self._all_words, born), as_heard=as_heard)
+        self._second_try = ""
+        await self._say(self.policy.matched(patient, new))
         if not patient:
             return Handled("no match")
         self._acted = False  # they may have asked for a time in the same breath
@@ -458,12 +534,17 @@ class Desk:
         self._ask_the_model()
         return Handled("matched", again=True)
 
-    def _said_so(self, patient: Patient) -> bool:
-        """The model named somebody. Did the caller?"""
-        words, born = self._all_words, patient.born
-        return identified(words, patient.last_name, born.year) and not_a_relative(
-            words, patient.first_name, born.day
-        )
+    async def _look_up(self, name: str, born: date) -> Patient | None:
+        """By birth date, and then by how the name sounds: it is rarely written down the way that the clinic has it.
+
+        Two keys again. The model cannot bring a patient that the caller did not name, and a caller cannot recite a
+        list of names until one fits."""
+        for day in birth_dates(self._all_words, born):
+            patients = await self._clinic.born_on(day)
+            patient = whose(self._all_words, patients)
+            if patient and patient == whose(name, patients):
+                return patient
+        return None
 
     async def _find(self, args: dict[str, Any]) -> Handled:
         turn = self._turn

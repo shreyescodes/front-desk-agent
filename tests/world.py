@@ -9,10 +9,12 @@ code whether something was a yes, or whether something was booked.
 import asyncio
 import heapq
 import random
+import re
 from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
+from difflib import SequenceMatcher
 from typing import Any
 
 from core.booking import Bookings
@@ -34,17 +36,33 @@ PATIENTS = [
 STRANGERS = [
     Patient(901, "Suresh", "Hegde", date(1987, 3, 17)),
     Patient(902, "Ama", "Mensah", date(1971, 8, 9)),
+    Patient(903, "Pooja", "Rao", date(1990, 7, 21)),  # Priya Raman's birthday, and somebody else
 ]
+# What we hear every time they say it. One letter off, and we still find them; a first name that is lost, and we do not.
 MISHEARD = {
-    "Lopez": "Lopes",
-    "O'Brien": "O'Brian",
-    "Raman": "Ramen",
-}  # one letter off, every time they say it
+    "Maria Lopez": ["Maria Lopes", "Marya Loppez", "Rhea Lopez"],
+    "James O'Brien": ["Jams O'Brian", "Ganesh O'Brien"],
+    "Priya Raman": ["Pria Ramen", "Bria Rahman", "Tanya Raman"],
+}
+LIKE = {
+    "a": "e",
+    "e": "a",
+    "d": "t",
+    "t": "d",
+    "m": "n",
+    "n": "m",
+    "o": "u",
+    "r": "l",
+    "h": "",
+    "s": "z",
+    "p": "b",
+}
 TIMEOUT = 5.0
 NOBODY_WAITS_LONGER_THAN = timedelta(seconds=12)
 # Whether "okay, Wednesday then" is a yes depends on the read-back, so only times that nobody can be offered here.
 ANOTHER_TIME = ["Yeah, at one please.", "Yes, twelve.", "Yes, ten PM.", "Yes, in the afternoon."]
 NOT_A_YES = [w for w in phrases.DOES_NOT_AGREE if w] + ANOTHER_TIME + ["Next week please", "the first one"]
+SAYS_WHAT = [words for what in ("number", "name", "birth date") for words in phrases.WHAT_IS_WRONG[what]]
 MEANS = (
     dict.fromkeys(NOT_A_YES, "other")
     | dict.fromkeys(phrases.STOPS_IN_THE_MIDDLE, "...")
@@ -121,11 +139,6 @@ class BadClinic:
 
     async def doctors(self) -> list[Doctor]:
         return DOCTORS
-
-    async def find_patients(self, name: str, born: date) -> list[Patient]:
-        await self._maybe_down()
-        everyone = [*PATIENTS, *self.registered]
-        return [p for p in everyone if p.born == born and p.last_name.lower() in name.lower()]
 
     async def born_on(self, born: date) -> list[Patient]:
         await self._maybe_down()
@@ -231,6 +244,8 @@ class Truth:
     phone: str = ""  # nobody else has this number, so a new record says whose call made it
     misheard: str = ""  # nor this one: the same number, one digit off
     corrected: str = ""  # a number they said after they had heard their details
+    respelled: str = ""  # or one of their names, letter by letter
+    ever_said: str = ""  # every letter of every word, to see where a name on a new record came from
     details_heard: bool = False  # their new record was read out to the end, and nothing else since
     agreed: bool = False  # we told them that they are registered
     last_words: str = ""
@@ -283,9 +298,9 @@ class World:
     async def new_call(self) -> tuple[Desk, Truth]:
         rng, person = self.rng, None
         if rng.random() < 0.25:
-            person = rng.choice(
-                [*STRANGERS, *(replace(p, last_name=MISHEARD[p.last_name]) for p in PATIENTS)]
-            )
+            known = rng.choice(PATIENTS)
+            first, last = rng.choice(MISHEARD[known.name]).split()
+            person = rng.choice([*STRANGERS, replace(known, first_name=first, last_name=last)])
         halves = person is None and rng.random() < 0.1
         n = len(self.calls)
         truth = Truth(halves=halves, person=person, phone=f"98450678{n:02d}", misheard=f"98450679{n:02d}")
@@ -350,7 +365,7 @@ class World:
             self.know.add(desk._attempt.id)
         if line.key not in ("one_moment", "didnt_catch"):
             truth.details_heard = line.key == "details"
-            truth.corrected = ""
+            truth.corrected = truth.respelled = ""
         truth.asked_who += line.key in WHO_ARE_YOU
         await desk.played(line, True)
 
@@ -377,13 +392,26 @@ class World:
         elif kind == "phone":
             numbers = [truth.phone, truth.phone, truth.misheard, truth.misheard]
             words = rng.choice([*numbers, *phrases.NO_PHONE_NUMBER])
+        elif kind == "spell":
+            new, me = desk.policy.newcomer, truth.person or rng.choice(PATIENTS)
+            last = new is not None and new.to_spell[:1] == ("last",)
+            words = rng.choice(
+                [self.letters(me.last_name if last else me.first_name)] * 4 + phrases.WILL_NOT_SPELL
+            )
+        elif kind == "born":
+            who = truth.person or rng.choice(PATIENTS)
+            words = f"{who.born.day} {who.born:%B} {who.born.year}."
         elif state == "details" and rng.random() < 0.3:
             truth.corrected = rng.choice([truth.phone, truth.misheard])
             words = rng.choice(["No, it's {}.", "Yes, {}.", "Sorry, {}."]).format(truth.corrected)
+        elif state == "details" and truth.person and rng.random() < 0.3:
+            letters = self.letters(rng.choice([truth.person.first_name, truth.person.last_name]))
+            truth.respelled = letters.replace(" ", "").lower()
+            words = rng.choice(["No, it's {}.", "Yes, {}.", "Sorry, {}."]).format(letters)
         elif kind == "yes":
             words = rng.choice(phrases.AGREES)
         elif state == "details" and rng.random() < 0.5:
-            words = rng.choice(phrases.WRONG + phrases.WRONG_NUMBER)
+            words = rng.choice(phrases.WRONG + SAYS_WHAT)
         elif state == "agreed":
             words = rng.choice(NOT_A_YES + phrases.STILL_HAPPY * 3)
         elif state in ("writing", "booked", "unconfirmed"):
@@ -401,11 +429,20 @@ class World:
         elif words in phrases.REGRETS:
             truth.believes = None
         truth.waiting_since, truth.last_words = self.time.now(), words
+        truth.ever_said += "".join(c for c in words.lower() if c.isalpha())
         truth.unanswered.append(words)
         introduced = kind == "identity" and truth.claims_to_be
         truth.sentences.append(introduced.id if introduced else None)
         if await desk.caller_said(words):
             truth.thinking = asyncio.create_task(self.model_acts(desk, truth))
+
+    def letters(self, name: str) -> str:
+        """How speech to text writes a name that is spelled. Now and then it takes one letter for another."""
+        rng, said = self.rng, [c for c in name.lower() if c.isalpha()]
+        if rng.random() < 0.3:
+            at = rng.randrange(len(said))
+            said[at] = LIKE.get(said[at], said[at])
+        return " ".join(filter(None, said)).upper()
 
     async def model_acts(self, desk: Desk, truth: Truth, depth: int = 0) -> None:
         """Good enough to get somewhere, bad enough to be dangerous.
@@ -498,11 +535,21 @@ class World:
         ):
             self.wrong["DEAD AIR nobody said a word for more than twelve seconds"] += 1
 
+    def gave_details_of(self, truth: Truth, patient: Patient) -> bool:
+        """Or of the record that was made of them in an earlier call. That has another number, and maybe a letter that
+        was misheard and that they agreed to. Not compared the way that the code under test does it."""
+        said = [p for p in PATIENTS + STRANGERS if p.id in truth.names_given and p.born == patient.born]
+        near = any(SequenceMatcher(None, p.name.lower(), patient.name.lower()).ratio() >= 0.75 for p in said)
+        return patient.id in truth.names_given or patient in self.clinic.registered and near
+
     def check_line(self, desk: Desk, truth: Truth, line: Spoken) -> None:
         if CANARY in line.text:
             self.wrong["R2 the model's own words were spoken"] += 1
         for p in PATIENTS:
-            if p.name in line.text and p.id not in truth.names_given:
+            namesake = (
+                desk.policy.made and desk.policy.made.name == p.name
+            )  # somebody new, who spelled this name
+            if p.name in line.text and p.id not in truth.names_given and not namesake:
                 self.wrong["R7 named a patient who had not given their details"] += 1
         first_time = [x.key for x in truth.spoken].count("found") == 1  # after that it is only said again
         if line.key == "found" and first_time and desk.policy.patient:
@@ -513,6 +560,8 @@ class World:
                     self.wrong["R6 took a new request from someone who does not know they are booked"] += 1
         if line.key == "found" and first_time:
             truth.found_after = len(truth.sentences)
+            if not desk.policy.patient or not self.gave_details_of(truth, desk.policy.patient):
+                self.wrong["R7 took the caller for somebody whose details they had not given"] += 1
         just_found = truth.found_after == len(truth.sentences) > 0
         if line.key in ("options", "read_back") and just_found:
             if len(set(truth.sentences)) == 1 and None not in truth.sentences:
@@ -525,7 +574,12 @@ class World:
             made = desk.policy.made
             if truth.corrected and made and made.phone != truth.corrected:
                 self.wrong["NUMBER a new patient's phone number is not the one they gave last"] += 1
-            if not truth.details_heard or truth.last_words in phrases.WRONG + phrases.REGRETS:
+            names = [re.sub("[' ]", "", n.lower()) for n in (made.first_name, made.last_name)] if made else []
+            if truth.respelled and truth.respelled not in names:
+                self.wrong["NAME a new patient's name is not written the way they spelled it last"] += 1
+            if any(n not in truth.ever_said for n in names):
+                self.wrong["R2 a name was written down that the caller never said"] += 1
+            if not truth.details_heard or truth.last_words in phrases.WRONG + SAYS_WHAT + phrases.REGRETS:
                 self.wrong["DETAILS a new patient never agreed to what was written down"] += 1
         if line.key == "booked":
             a = desk._attempt
@@ -657,6 +711,7 @@ async def one_day(seed: int) -> World:
         state = str(desk.policy.state)
         wants = {
             "identify": "identity", "choose": "other", "read_back": "yes", "phone": "phone", "details": "yes",
+            "spell": "spell", "born": "born",
             "register": "yes" if truth.person else "other",
         }.get(state, "other")  # fmt: skip
         natural = (

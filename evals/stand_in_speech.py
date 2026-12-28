@@ -1,6 +1,6 @@
 """A stand-in for Deepgram, so that the hosted ears and voice can be tested without a key.
 
-It speaks the part of their protocol that Pipecat uses. The ears are the small local model. The voice is a hum of
+It speaks the part of their protocol that Pipecat uses. The ears are the local ones. The voice is a hum of
 the right length: nobody can understand it, and the bot cannot tell.
 
 uvicorn evals.stand_in_speech:app --port 8005      and DEEPGRAM_URL=ws://127.0.0.1:8005 for the bot
@@ -12,7 +12,7 @@ import json
 import numpy as np
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from server.speech import LocalEars, load_moonshine
+from server.speech import LocalEars
 
 app = FastAPI(title="Stand-in for Deepgram")
 A_LETTER = 0.06  # seconds
@@ -23,7 +23,7 @@ hearing = asyncio.Semaphore(1)  # one at a time, so that a busy machine is slow 
 
 class Ears(LocalEars):
     def __init__(self) -> None:  # only the model, without the framework around it
-        self._model = load_moonshine()
+        self.ready()
 
 
 @app.websocket("/v1/listen")

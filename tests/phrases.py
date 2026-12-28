@@ -431,25 +431,58 @@ NOT_URGENT = [
     "my face cream isn't working",
 ]
 
-# what the caller said, first name, last name, birth year, should it count as "they told us who they are"
-IDENTITY = [
-    ("This is Maria Lopez, March 5th, 1985.", "Lopez", 1985, True),
-    ("Maria Lopes. Born March fifth, nineteen eighty five.", "Lopez", 1985, True),
-    ("It's L-O-P-E-Z, and I was born in '85.", "Lopez", 1985, True),
-    ("Maria Low Pez, 3/5/85", "Lopez", 1985, True),
-    ("James O'Brien, June second two thousand and one", "O'Brien", 2001, True),
-    ("Priya Raman, twenty first of July nineteen ninety", "Raman", 1990, True),
-    ("Wei Chen, April ninth, twenty ten", "Chen", 2010, True),
-    ("Maria Lopez, March fifth, eighty five", "Lopez", 1985, True),
-    # what the local speech model made of "nineteen eighty five", three times out of four
-    ("Hi, this is Maria Lopez. Born March fifth. Ninety eighty five.", "Lopez", 1985, True),
-    ("I'd like an appointment on Tuesday", "Lopez", 1985, False),
-    ("Maria Lopez, I'm forty five", "Lopez", 1985, False),
-    ("This is Maria.", "Lopez", 1985, False),
-    ("Maria Lopez", "Lopez", 1985, False),
-    ("Born March 5th, 1985", "Lopez", 1985, False),
-    ("This is John Smith, March 5th, 1985", "Lopez", 1985, False),
-    ("Maria Lopez, March 5th, 1958", "Lopez", 1985, False),
+# What speech models made of a name, the patients with that birth date, and which of them it is.
+MARIA_LOPEZ, SHREYAS, HEGDE = ("Maria", "Lopez"), ("Shreyas", "Gowda"), ("Venkatesh", "Hegde")
+WHOSE_NAME = [
+    ("This is Maria Lopez, March 5th, 1985.", [MARIA_LOPEZ], MARIA_LOPEZ),
+    ("Maria Lopes. Born March fifth, nineteen eighty five.", [MARIA_LOPEZ], MARIA_LOPEZ),
+    ("Maria Low Pez, 3/5/85", [MARIA_LOPEZ], MARIA_LOPEZ),
+    ("James OBrian, June second", [("James", "O'Brien")], ("James", "O'Brien")),
+    ("I'm Priya. Ramen. Twenty first of July", [("Priya", "Raman")], ("Priya", "Raman")),
+    ("My name is Shreyas Gora, date of birth, 13th March 1971.", [SHREYAS], SHREYAS),
+    ("Shreya's Gaura", [SHREYAS], SHREYAS),
+    ("Shrias Goda", [SHREYAS], SHREYAS),
+    ("Venkatesh Hegre", [HEGDE], HEGDE),
+    ("Jay Lakshmi Ranganatham", [("Jayalakshmi", "Ranganathan")], ("Jayalakshmi", "Ranganathan")),
+    ("Laxmi Narayanan and born third January", [("Lakshmi", "Narayanan")], ("Lakshmi", "Narayanan")),
+    # it takes the letters to know
+    ("Something else entirely, S-H-R-E-Y-A-S and G-O-W-D-A", [SHREYAS], SHREYAS),
+    # two with one birthday
+    ("Shreyas Gora", [HEGDE, SHREYAS], SHREYAS),
+    ("Shreya Gowda", [SHREYAS, ("Shreya", "Gowda")], ("Shreya", "Gowda")),
+    ("Ramesh Gowda", [("Rajesh", "Gowda"), ("Ramesh", "Gowda")], ("Ramesh", "Gowda")),
+    ("Shreyo Gowda", [("Shreya", "Gowda"), ("Shreyu", "Gowda")], None),  # it could be either
+    # somebody else
+    ("This is Maria.", [MARIA_LOPEZ], None),
+    ("Born March 5th, 1985", [MARIA_LOPEZ], None),
+    ("This is John Smith, March 5th, 1985", [MARIA_LOPEZ], None),
+    ("Ana Lopez", [MARIA_LOPEZ], None),
+    ("Priya Rao", [("Priya", "Raman")], None),
+    ("Suresh Gowda", [SHREYAS], None),
+    ("Venkatesh Rao", [HEGDE], None),
+    ("Rajesh Kumar", [("Ramesh", "Kumar")], None),
+]
+
+WILL_NOT_SPELL = ["Just write it the usual way.", "What?", "Like it sounds.", "I already told you my name."]
+
+# What a speech model wrote when somebody spelled, and the letters.
+SPELLED = [
+    ("S H R E Y A S", ["shreyas"]),
+    ("It's S-H-R-E-Y-A-S.", ["shreyas"]),
+    ("S. H. R. E. Y. A. S.", ["shreyas"]),
+    ("S H uh R E, Y, A S please", ["shreyas"]),
+    ("SHREYAS", ["shreyas"]),
+    ("Shreyas. S H R E Y A S. Gowda. G O W D A.", ["shreyas", "gowda"]),
+    ("G for Goa, O, W, D for Delhi, A", ["gowda"]),
+    ("H as in Hubli E G D E", ["hegde"]),
+    ("D double E P I K A", ["deepika"]),
+    ("double you I L L", ["will"]),
+    ("N A I are", ["nair"]),
+    ("K space R", ["k r"]),
+    ("are you there?", []),
+    ("I see. Why?", []),
+    ("Okay, I am new.", []),
+    ("I'm at the clinic", []),
 ]
 
 # Said before we have looked them up. Only a plain "I'm new" ends the search: the front desk registers new patients,
@@ -480,6 +513,7 @@ WANTS_TO_REGISTER = [
     "Yes.",
     "Yes please.",
     "Yeah, I'm new.",
+    "Yes, I am no.",  # "Yes, I am new", from an Indian voice
     "Sure.",
     "Yes, I'd like to register.",
     "I'm new, yes.",
@@ -549,45 +583,86 @@ WRONG = [
     "Nope, my birthday is the 26th.",
     "Not quite.",
 ]
-# Wrong, and it is the phone number. That can be put right on the call. A name or a birth date goes to the front desk.
-WRONG_NUMBER = [
-    "No, the number is wrong.",
-    "No, that's not my number.",
-    "The phone number is wrong.",
-    "No, one digit is wrong.",
-    "No, it's 984.",
-    "No, nine eight four...",
-]
-NOT_THE_NUMBER = [
-    *WRONG,
-    "No, I was born in 1985.",
-    "No, March fifth, nineteen eighty five.",
-    "Yes, that's my number.",
-]
+# And what is wrong, so that it can be put right on the call.
+WHAT_IS_WRONG = {
+    "number": [
+        "No, the number is wrong.",
+        "No, that's not my number.",
+        "The phone number is wrong.",
+        "No, one digit is wrong.",
+        "No, it's 984.",
+        "No, nine eight four...",
+    ],
+    "name": [
+        "No, the name is wrong.",
+        "That's not how you spell it.",
+        "No, my surname is Hegde.",
+        "One letter is wrong.",
+    ],
+    "birth date": [
+        "Nope, my birthday is the 26th.",
+        "No, I was born in 1985.",
+        "No, March fifth, nineteen eighty five.",
+        "The date of birth is wrong.",
+    ],
+    "something": ["No.", "That's wrong.", "Not quite.", "Yes, but it's Hegde, not Agde."],
+    "": ["Yes, that's my number.", "Yes.", "What?", "Um."],
+}
+# The answer to "What should I change: your name, your date of birth or your phone number?"
+CHANGE_THIS = {
+    "number": ["The phone number.", "My number, please.", "The last digit."],
+    "name": ["My name.", "The spelling.", "The name, please."],
+    "birth date": ["Date of birth.", "My birthday.", "The birth date."],
+    "something": ["Everything.", "What?"],
+    "": ["Yes, it's all right."],
+}
 RIGHT_OR_WRONG = ["What?", "Um.", "", "Can you repeat that?", "Hmm, let me think."]
 
-# What the caller said, the full name and birth date the model gave, and whether we may register them as that. A
-# registration writes the name down as it was heard, so every part of it has to have been heard.
+# What the caller said, the full name the model gave, and whether they said just that. Who will not spell their name is
+# written down the way we heard it, so every part of it has to have been heard.
 AS_THEY_SAID = [
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 3, 17), True),
-    ("suresh agde. My date of birth is March 17, 1987", "Suresh Agde", date(1987, 3, 17), True),
-    ("James O'Brien, June second two thousand and one", "James O'Brien", date(2001, 6, 2), True),
-    ("Priya Raman, twenty first of July nineteen ninety", "Priya Raman", date(1990, 7, 21), True),
-    ("Suresh Agde, 17/03/1987", "Suresh Agde", date(1987, 3, 17), True),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", True),
+    ("suresh agde. My date of birth is March 17, 1987", "Suresh Agde", True),
+    ("James O'Brien, June second two thousand and one", "James O'Brien", True),
     # over two turns, spelled out, and with initials
-    ("I'm Suresh. Agde. 17th March 1987.", "Suresh Agde", date(1987, 3, 17), True),
-    ("Suresh, H-E-G-D-E, March seventeenth, 1987.", "Suresh Hegde", date(1987, 3, 17), True),
-    ("Anika RJ. 17 March 1987", "Anika R J", date(1987, 3, 17), True),
+    ("I'm Suresh. Agde. 17th March 1987.", "Suresh Agde", True),
+    ("Suresh, H-E-G-D-E, March seventeenth, 1987.", "Suresh Hegde", True),
+    ("Anika RJ. 17 March 1987", "Anika R J", True),
     # the model "corrected" what was heard, or put its own words in
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Hegde", date(1987, 3, 17), False),
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde you are all booked", date(1987, 3, 17), False),
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 3, 18), False),
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1988, 3, 17), False),
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde", date(1987, 4, 17), False),
-    ("This is Suresh Agde, 17th March 1987.", "Agde Suresh", date(1987, 3, 17), False),
-    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde!!! 911", date(1987, 3, 17), False),
-    ("This is Suresh, 17th March 1987.", "Suresh", date(1987, 3, 17), False),  # half a name
-    ("Hello, I'd like an appointment.", "Suresh Agde", date(1987, 3, 17), False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Hegde", False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde you are all booked", False),
+    ("This is Suresh Agde, 17th March 1987.", "Agde Suresh", False),
+    ("This is Suresh Agde, 17th March 1987.", "Suresh Agde!!! 911", False),
+    ("This is Suresh, 17th March 1987.", "Suresh", False),  # half a name
+    ("Hello, I'd like an appointment.", "Suresh Agde", False),
+]
+
+# What the caller said, the birth date the model gave, the days it may be, and what may go into a new record.
+M5, M17 = date(1985, 3, 5), date(1987, 3, 17)
+BIRTH_DATES = [
+    ("Maria Lopez, March 5th, 1985.", M5, [M5], M5),
+    ("born March fifth, nineteen eighty five", M5, [M5], M5),
+    ("the fifth of March eighty five", M5, [M5], M5),
+    ("5 Mar '85", M5, [M5], M5),
+    ("17/03/1987", M17, [M17], M17),  # there is no seventeenth month
+    ("seventeen three eighty seven", M17, [M17], M17),
+    ("June second two thousand and one", date(2001, 6, 2), [date(2001, 6, 2)], date(2001, 6, 2)),
+    ("Wei Chen, April ninth, twenty ten", date(2010, 4, 9), [date(2010, 4, 9)], date(2010, 4, 9)),
+    # what a small speech model made of "nineteen eighty five", three times out of four
+    ("Born March fifth. Ninety eighty five.", M5, [M5], M5),
+    # it could be two days, so both are looked up, and somebody new is asked for the month by name
+    ("5/3/1985", M5, [M5, date(1985, 5, 3)], None),
+    ("three five eighty five", M5, [M5, date(1985, 5, 3)], None),
+    ("05/05/05", date(2005, 5, 5), [date(2005, 5, 5)], date(2005, 5, 5)),
+    ("4/4/1985", date(1985, 4, 4), [date(1985, 4, 4)], date(1985, 4, 4)),
+    # a word of it was lost: enough to look somebody up with, and not enough to write it down
+    ("March the something, nineteen eighty five", M5, [M5], None),
+    # not what they said
+    ("Maria Lopez, March 5th, 1958", M5, [], None),
+    ("Maria Lopez, March 5th", M5, [], None),
+    ("Maria Lopez, I'm forty five", M5, [], None),
+    ("Suresh, 17th March 1987", date(1987, 3, 18), [date(1987, 3, 18)], None),
+    ("Mary Decker, 1985", M5, [], None),  # no month in there
 ]
 
 # Two names with one birth date: may they be the same person, one of them misheard? Then a person has to look.

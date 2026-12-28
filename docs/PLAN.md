@@ -95,8 +95,8 @@ Appointments are not here. They live in the clinic's system, which is a differen
 |---|---|---|
 | R2: model speech is locked from read-back to result | The model has no voice at all, at any point | A hostile model could say "you're all booked" before proposing anything, when the lock was off |
 | "yes" needs the model's label and no veto word | Also needs a yes in the caller's own words, and nothing in the turn that we did not say | With only a veto list, a bad label on "okay, Wednesday then" would book Tuesday |
-| `identify_patient` trusts the model's arguments | The surname and birth year must also be in what the caller said | Otherwise a model could make up an identity and have it read out |
-| A write is sent, then looked up if it fails | It looks first, and does not believe a "no" to the second try | The simulation booked the same visit twice, and filed a booked visit as refused |
+| `identify_patient` trusts the model's arguments | The name and birth date must also be in what the caller said. The name is compared by sound (`core/names.py`) | Otherwise a model could make up an identity and have it read out |
+| A write is sent, then looked up if it fails | It looks first, does not send when it could not look, and does not believe a "no" to the second try | The simulation booked the same visit twice, and filed a booked visit as refused |
 | Nothing about what happens between "yes" and sending | 1.5 seconds for second thoughts, and an honest answer to a "no" that comes too late | A spoken "Yes... actually no, wait" was booked |
 | A hang-up never loses a write | A yes just before a hang-up also counts, and a hang-up on the question becomes a job for the front desk | Whatever the caller believes when the line goes dead has to be true, or somebody has to call |
 | R6: no second request while one is open | Also none from somebody who is booked and has not been told, for a day | They would book a second visit |
@@ -107,7 +107,9 @@ Appointments are not here. They live in the clinic's system, which is a differen
 | The framework's page to talk to it | A call button on the trace page | The framework's page needs a script from somebody else's server. This way the call and the trace are on one screen |
 | Replay a fix 20 times before and after | 10 times | Half a minute each, and 0 of 10 against 10 of 10 leaves no doubt |
 | R8: a list of emergency words | Also a 911 line in the greeting, and the model can raise the alarm | The list caught 4 of 25 phrases that it had not seen |
-| Patient search | `POST /patients/search`, not a GET | A GET puts the date of birth in every access log |
+| Patient search by name and birth date | `POST /patients/born`: by birth date, and the name is judged here | Speech to text rarely spells a name the way that the clinic does. A POST, because a GET puts the birth date in every access log |
+| Nothing about how a name is spelled | Somebody new spells their name, and hears it back in letters | "Gowda" and "Gauda" sound the same, so hearing the name back proves nothing |
+| One pair of ears | A lone "yes" also needs a second speech model that heard something (`SPEECH=local` and `whisper`) | The better ones hear "yeah" in a cough now and then, and a yes books an appointment |
 | R7: two misses is a handoff. New patients get a polite handoff | After two misses it asks if they are new. If so it asks for a phone number, registers them on the call, reads the record back, and goes on to book. A no takes the record out again. Somebody who says they are not new is told the front desk will call back, and why | A caller who was not found heard "let me pass you to the front desk", and then the line went dead. Asked for after the brief |
 | Nothing about who may be registered | Only a name that is one run of the caller's own words, with a whole birth date, all from this call. A name like that of a patient with the same birth date is not registered: the front desk gets the job | A model could make up a patient, and a misheard surname would give a patient a second record |
 | Or is handed to a human | Every handoff says that the front desk will call back, and leaves a job that says why | Nobody is put through, so "let me pass you to the front desk" promised what never happened |
@@ -118,10 +120,6 @@ Appointments are not here. They live in the clinic's system, which is a differen
 
 ## Known holes
 
-- **The same visit can be booked twice.** We look for the booking before sending it. If the clinic is down for that look
-  and up again a moment later, "could not look" is taken as "not there", and it is sent. It takes two calls at once from
-  one patient for the same time, and a clinic that allows overbooking. 100,000 simulated days found it once; after the
-  simulation changed, the next 100,000 did not. It is `Bookings._write` in `core/booking.py`, and it is not fixed.
 - If our own database is away when a call begins, and the bot dies before it is back, nobody finds out about that call.
 - After 15 minutes without a trace of a booking the front desk is told to check the schedule and book by hand. A clinic
   that commits even later than that ends up with two, unless they do check.
@@ -133,9 +131,14 @@ Appointments are not here. They live in the clinic's system, which is a differen
   another patient, and can start a second one.
 - Two calls at the same moment from the same new person can make two records. Each looks for a namesake before the other
   has written.
-- A name is registered as the speech to text spelled it. The caller hears it read back, and "Hegde" and "Hegday" sound
-  the same. The front desk can see the patient list, but cannot yet correct a name there.
-- A wrong phone number can be put right on the call, twice. A wrong name or birth date cannot: the front desk calls back.
+- About one caller in twenty with an Indian name is not found at the first try, and about half of those are not found
+  after spelling the last name either (`make names`, synthetic voices). They are asked if they are new. If their name is
+  like that of a patient with the same birth date, they are not registered twice: the front desk calls them back.
+- Somebody who is not on file, but shares a birth date with a patient whose name sounds like theirs, is taken for that
+  patient. Twins, in practice. The read-back says the name.
+- If nobody can be made to spell it, a name is written down the way it was heard. They hear the letters, and the front
+  desk can see the patient list, but cannot yet correct a name there.
+- A wrong name, birth date or phone number can be put right on the call, twice. After that the front desk calls back.
 - When hours are closed, the visits already booked in them stay. The dashboard lists them for somebody to call. Nobody
   is told automatically.
 - Nothing sends an email. The front desk copies an invite link and gives it to the patient themselves.

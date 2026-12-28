@@ -4,7 +4,8 @@ from datetime import date
 
 import pytest
 
-from evals.stand_in import birth_date_in, careful, name_in
+from core.words import birth_date_in
+from evals.stand_in import careful, name_in
 
 DAY_FIRST = [
     "17 March 1987",
@@ -27,27 +28,27 @@ MONTH_FIRST = [
 
 @pytest.mark.parametrize("words", DAY_FIRST)
 def test_day_first(words: str) -> None:
-    assert birth_date_in(words) == "1987-03-17"
+    assert birth_date_in(words) == date(1987, 3, 17)
 
 
 @pytest.mark.parametrize("words", MONTH_FIRST)
 def test_month_first_still_works(words: str) -> None:
-    assert birth_date_in(words) == "1987-03-17"
+    assert birth_date_in(words) == date(1987, 3, 17)
 
 
 def test_numbers_that_could_be_either_are_read_month_first() -> None:
     """The clinic is American: 01/02/1987 is January 2."""
-    assert birth_date_in("01/02/1987") == "1987-01-02"
+    assert birth_date_in("01/02/1987") == date(1987, 1, 2)
 
 
 @pytest.mark.parametrize(
     ("words", "expected"),
     [
-        ("17 March 1987. Sorry, March 18 1987", "1987-03-18"),
-        ("March 18 1987. No, 17 March 1987", "1987-03-17"),
+        ("17 March 1987. Sorry, March 18 1987", date(1987, 3, 18)),
+        ("March 18 1987. No, 17 March 1987", date(1987, 3, 17)),
     ],
 )
-def test_the_last_date_said_wins(words: str, expected: str) -> None:
+def test_the_last_date_said_wins(words: str, expected: date) -> None:
     assert birth_date_in(words) == expected
 
 
@@ -103,3 +104,23 @@ def test_any_doctor_that_the_clinic_has() -> None:
     tool = {"name": "find_slots", "parameters": asked}
     _, args = careful(["Dr. Rao tomorrow please"], {"find_slots": tool, "handoff": {}}, date(2027, 1, 11))
     assert (args["doctor"], args["day_from"]) == ("Dr. Ana Rao", "2027-01-12")
+
+
+@pytest.mark.parametrize(
+    ("words", "year"),
+    [
+        (
+            "Born march fifth, nineteen thirty. 1985.",
+            1985,
+        ),  # from a recording. They said "nineteen eighty five" once
+        ("Born march fifth, nineteen 1985.", 1985),
+        ("5th of March 1930, 1985.", 1985),
+        ("March 5th, 1985. 9845 067 890", 1985),  # a phone number is no year
+    ],
+)
+def test_the_last_year_they_said_counts(words: str, year: int) -> None:
+    assert birth_date_in(words) == date(year, 3, 5)
+
+
+def test_a_number_is_no_name() -> None:
+    assert name_in(["Hi, this is Maria Lopez.", "Born march fifth, nineteen thirty. 1985."]) == "Maria Lopez"

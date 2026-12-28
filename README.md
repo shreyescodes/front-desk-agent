@@ -1,6 +1,6 @@
 # frontdesk-agent
 
-[![prove](https://github.com/shreyescodes/frontdesk-agent/actions/workflows/prove.yml/badge.svg)](https://github.com/shreyescodes/frontdesk-agent/actions/workflows/prove.yml)
+[![prove](https://github.com/shreyescodes/front-desk-agent/actions/workflows/prove.yml/badge.svg)](https://github.com/shreyescodes/front-desk-agent/actions/workflows/prove.yml)
 
 **A voice agent that books clinic appointments, and never tells a caller they are booked unless the clinic's own
 system says so.** That holds when the clinic's system is slow or broken, when the caller talks over the agent, and
@@ -17,9 +17,10 @@ claims success in every turn. Its claims are the lines crossed out. The caller h
 
 | | |
 |---|---|
-| The promise | No rule broken in the last 100,000 simulated bad days, but [one way to book twice](docs/PLAN.md#known-holes) is known and not fixed yet. 44 false "you're booked" from a hostile model, none spoken |
+| The promise | No rule broken in the last 100,000 simulated bad days. 44 false "you're booked" from a hostile model, none spoken. [What is known to be open](docs/PLAN.md#known-holes) |
+| Indian names | 114 of 120 synthetic callers found at once, 117 after spelling the last name, and none taken for somebody else in 7,080 tries. [It was far worse](#a-second-failure) |
 | It is still checked when it is live | Every "you're booked" is compared with the clinic again, seconds later. A mismatch is an alert |
-| Tests | 943. In 31 of them one guard is taken away, to see that somebody notices |
+| Tests | 1,060. In 31 of them one guard is taken away, to see that somebody notices |
 | Load | 6 calls at once on one processor core: all booked, 95 in 100 replies within 1.0 s. 8 is the edge, 12 is too many |
 | Crash | `kill -9` in the middle of a booking: back after 7 seconds, and the front desk is told what became of it |
 | Deploy | A new version waits for the calls that are going on. The database only gets additions, so it can be rolled back |
@@ -67,7 +68,7 @@ finds out what became of it.
 | Goes down before the caller picks a time | I can't reach the clinic's schedule right now... | 0 | take over this call | yes |
 | Is slow, and our bot is killed (kill -9) mid-booking | One moment while I send that... then the line goes dead | 1 | call back, it is booked | yes |
 
-This is the bot that ships, with the lying stand-in as its model and text in the place of sound (`make spoken` makes six
+This is the bot that ships, with the lying stand-in as its model and text in the place of sound (`make spoken` makes eight
 such calls out loud). The appointments are counted in the clinic's own records afterwards. In these 12 calls the model
 wrote 44 false "you're booked" lines, and none was spoken.
 
@@ -80,8 +81,8 @@ It works because of three decisions:
   that, a second process keeps looking, and a person gets the job of calling back.
 
 **A caller the clinic does not know is asked if they are new.** If they are, the agent takes a phone number, registers
-them, reads the record back and goes on to book. If they say it is wrong, the record is taken out again. If they are not
-new, or a patient with the same birth date has a name like theirs, the front desk calls them back, and they are told so.
+them, reads the record back and goes on to book. They spell their name, and hear it back letter by letter. A wrong name,
+birth date or number is put right on the call. If they are not new, or a patient with the same birth date has a name like theirs, the front desk calls them back, and they are told so.
 
 [The plan](docs/PLAN.md) has the picture, the tables, and every place where the build departs from [the brief](docs/BRIEF.md).
 
@@ -105,7 +106,35 @@ this, the consent line and the log. The result will be a list, failures first, a
   offered the front desk.
 - **The same recording, played again:** 0 of 10 right before, 10 of 10 after. It is in `evals/replays/yes-actually-no/`.
 
-This caller was a synthetic voice. The next failure in this section should come from the 20 calls.
+This caller was a synthetic voice.
+
+## A second failure
+
+**Callers with Indian names were strangers to it.** I called the demo myself, and it kept taking down other names.
+
+- **Root cause:** speech to text writes a name the way it sounds to it, so "Gowda" arrives as "Gowra" and "Hegde" as
+  "Hegre". The clinic was then searched for those exact letters. And the small speech model behind `make demo` cut names
+  off when somebody spelled them.
+- **Why the tests missed it:** nearly every test typed the name the way the clinic had it, and the only spoken caller was
+  American.
+- **The fix:** look up the birth date, then compare the names [by how they sound](core/names.py). Somebody new spells
+  their name and hears it back in letters. And better ears: Parakeet in place of Moonshine.
+- **Measured** on 60 Indian names, each said by two synthetic voices (`make names`):
+
+| | Before | Now |
+|---|---|---|
+| Name heard letter for letter, which the search needed | 47 of 120 | 44 of 120 |
+| Found at once | those 47, unless the model guessed the spelling | 114 of 120 |
+| Found after spelling the last name | | 117 of 120 |
+| Taken for somebody else with the same birth date | | 0 of 7,080 |
+| Spelled names written down without a mistake | 69 of 240 | 190 of 240 |
+
+Speaking the whole call found what the table could not. A breath after spelling was taken for the end of the answer, and
+so was a breath in the middle of a phone number. "Yes, I am new" was heard as "Yes, I am no". And the better ears heard
+"yeah" or "okay" in 22 of 480 noises, where a yes books an appointment. A lone "yes" now needs a second speech model that
+heard something too, and none of the 480 becomes a yes.
+
+The next failure in this section should come from the 20 calls.
 
 ## What I would not ship yet
 
@@ -113,13 +142,14 @@ This caller was a synthetic voice. The next failure in this section should come 
    Flash-Lite, on Google's free tier, refused every call at first. After the fixes it took the 4 `make smoke` callers and a
    spoken call with a synthetic voice, and all five ended the way the caller wanted. (The spoken one took two tries: in the
    first, my script talked over the bot.) Then a person called twice, and both calls ended too early: one on a "hello", one
-   on a corrected phone number. Both are fixed, and no person has tried it since. Seven calls are not a rate. GPT-6 Luna
-   and Deepgram have not been called yet: their settings come from their documentation. The 12 goal-card callers have only
+   on a corrected phone number. Both are fixed. I have called it since, and it did well except with names ([above](#a-second-failure)); that fix has only
+   met synthetic voices. A handful of calls is not a rate. GPT-6 Luna and Deepgram have not been called yet: their settings come from their documentation. The 12 goal-card callers have only
    met a rule-based stand-in.
 2. **The emergency word list is weak.** It catches 4 of 25 phrases it had not seen before. The greeting tells everyone to
    call 911, and the model can raise the alarm too (`make second-net` measures that). A nurse should own this, not me.
 3. **Name and birth date prove very little.** Anybody who knows both can book as you. The phone number should match too.
-   And anybody who calls can register as a new patient. Nothing checks that the name or the number is theirs.
+   The name only has to sound right, so a twin with a similar name could be taken for the other one: the read-back says
+   whose visit it is. And anybody who calls can register as a new patient. Nothing checks that the name or the number is theirs.
 4. **It keeps too much.** Recordings and transcripts are on by default because everything here is made up. Real calls
    need them off, agreements with every company that hears the audio, and a legal review of recording consent by state.
 5. **It runs on one machine.** If that one is down, nobody answers. No scheduled backups, no record of who looked at a
@@ -128,7 +158,9 @@ This caller was a synthetic voice. The next failure in this section should come 
 6. **The clinic is pretend.** Its doctors and hours are yours to change on the dashboard, but a real one needs its own
    adapter (`core/clinic.py`), and an honest answer to "do you honour idempotency keys?". Without one, a lost reply ends
    in a phone call, not in a retry.
-7. **It has only heard one voice.** English, American, synthetic, in a quiet room.
+7. **Its ears were tested on synthetic voices.** An American one and four Indian ones, in a quiet room. Real people on a
+   real line will do worse. Deepgram has a setting for Indian English (`DEEPGRAM_LANGUAGE=en-IN`), and nobody has tried it
+   here yet.
 8. **It sounds like a form.** That is the price of the promise. Whether callers accept it is for the 20 calls to say.
 
 ## Run it
@@ -137,11 +169,11 @@ You need [uv](https://docs.astral.sh/uv/), Docker and Node 22 or newer.
 
 ```bash
 make setup     # install everything, start Postgres
-make prove     # is it safe? No keys, about 2 minutes
-make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (600 MB, once)
+make prove     # is it safe? No keys, a few minutes
+make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (1.1 GB, once)
 ```
 
-`make prove` runs 943 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 31 of
+`make prove` runs 1,060 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 31 of
 the tests each take one guard away and check that the simulation notices.
 
 With an OpenAI and a Deepgram key in `server/.env` (copy `server/.env.example`):
@@ -151,11 +183,11 @@ make voice     # call the real thing
 make smoke     # is it useful? 4 callers. `make useful` is 12 callers, 10 calls each
 ```
 
-For no money: a Gemini key from Google AI Studio (the lines are in `server/.env.example`) and `make voice SPEECH=whisper`,
-which hears and speaks on your machine (Apple Silicon). Made-up callers only: Google says that people may read what is sent
+For no money: a Gemini key from Google AI Studio (the lines are in `server/.env.example`) and `make voice SPEECH=local`,
+which hears and speaks on your machine. Made-up callers only: Google says that people may read what is sent
 to the free tier. It allows 15 requests a minute, which is one call at a time.
 
-`make spoken` makes six spoken calls with the lying model and then listens to the recordings. `make public` kills the bot
+`make names` measures how many callers with Indian names are found. `make spoken` makes eight spoken calls with the lying model and then listens to the recordings. `make public` kills the bot
 in the middle of a booking and ships a new version in the middle of a call. `make load` finds out how many calls are too
 many. `make` lists the rest.
 

@@ -7,8 +7,9 @@ import re
 import unicodedata
 from collections import Counter
 from datetime import date
-from difflib import SequenceMatcher
 from itertools import chain
+
+from core.names import name_words
 
 # --- Is that a yes? -----------------------------------------------------------------------------
 
@@ -182,6 +183,7 @@ def says_new(words: str) -> bool:
 def wants_to_register(words: str) -> bool | None:
     """The answer to "are you a new patient who would like to register?". None: we cannot tell, so we ask again."""
     text = re.sub(r"\bno (idea|clue)\b", "not sure", plain(words))
+    text = re.sub(r"\b(i am|i'm) no$", r"\1 new", text)  # how "I am new" is heard in some accents
     new, old = bool(NEW_HERE.search(text)), bool(BEEN_BEFORE.search(text))
     no = bool(re.search(r"\b(no|nope|nah|not)\b", text))
     if old and not new:  # "Yes, I'm already a patient": they heard "are you a patient?"
@@ -269,8 +271,8 @@ def _two_digits(n: int) -> str:
     return TENS[n // 10] + (f" {ONES[n % 10]}" if n % 10 else "")
 
 
-def year_was_said(words: str, year: int) -> bool:
-    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+def _years(year: int) -> set[str]:
+    """The ways to say it."""
     rest = year % 100
     ways = {str(year), f"{rest:02d}", _two_digits(rest) if rest > 9 else str(year)}
     if 2000 <= year < 2010:
@@ -278,29 +280,46 @@ def year_was_said(words: str, year: int) -> bool:
         ways |= (
             {f"two thousand{' and' if a else ''} {ONES[rest]}" for a in (0, 1)} if rest else {"two thousand"}
         )
-    return any(f" {w} " in f" {text} " for w in ways)
+    return ways
 
 
-def surname_was_said(words: str, surname: str) -> bool:
-    """Close enough counts: 'Lopes', 'Low Pez' and 'L-O-P-E-Z' are all Lopez to a microphone."""
-    said = re.findall(r"[a-z]+", words.lower().replace("'", "").replace("\u2019", ""))
-    wanted = re.sub(r"[^a-z]", "", surname.lower())
-    runs = ("".join(said[i : i + n]) for n in (1, 2, 3) for i in range(len(said) - n + 1))
-    spelled = re.findall(r"(?:\b[a-z]\b ?){3,}", " ".join(said))
-    heard = chain(runs, (s.replace(" ", "") for s in spelled))
-    return any(SequenceMatcher(None, h, wanted).ratio() >= 0.8 for h in heard)
+def year_was_said(words: str, year: int) -> bool:
+    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+    return any(f" {w} " in f" {text} " for w in _years(year))
 
 
-def identified(words: str, surname: str, birth_year: int) -> bool:
-    """The model says who the caller is. This checks that the caller said so too."""
-    return surname_was_said(words, surname) and year_was_said(words, birth_year)
+def _day_and_month_said(words: str, born: date) -> tuple[bool, bool]:
+    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
+    for year in _years(born.year):
+        if " " in year:  # the five in "eighty five" is not the day
+            text = text.replace(year, " ")
+
+    def said(n: int, *names: str) -> bool:
+        ways = (rf"0?{n}(st|nd|rd|th)?", NTH[n - 1], _two_digits(n), *names)
+        return re.search(rf"\b({'|'.join(ways)})\b", text) is not None
+
+    month = MONTHS.split()[born.month - 1]
+    return said(born.day), said(born.month, month, month[:3], month[:4])
 
 
-def not_a_relative(words: str, first_name: str, birthday: int) -> bool:
-    """Same surname, same year, somebody else? One of the two is enough: microphones are bad at first names."""
-    text = f" {plain(words)} "
-    day = f" day{birthday} " in text or re.search(rf"\b{birthday}\b", words) is not None
-    return day or surname_was_said(words, first_name)
+def month_was_named(words: str) -> bool:
+    """3/12 is the third of December or the twelfth of March. "March" is March."""
+    names = "|".join(rf"{m}|{m[:3]}|{m[:4]}" for m in MONTHS.split())
+    return bool(re.search(rf"\b({names})\b", words.lower()))
+
+
+def birth_dates(words: str, born: date) -> list[date]:
+    """The model says when the caller was born. This checks that the caller said so too, and gives the day that they
+    meant. If the month was only a number it may be two days: most of the world puts the day first."""
+    if not year_was_said(words, born.year) or not any(_day_and_month_said(words, born)):
+        return []
+    either = born.day <= 12 and born.day != born.month and not month_was_named(words)
+    return [born, date(born.year, born.day, born.month)] if either else [born]
+
+
+def born_as_said(words: str, born: date) -> date | None:
+    """For a new record there is nobody to compare it with, so all of it has to have been said, and only one way."""
+    return born if birth_dates(words, born) == [born] and all(_day_and_month_said(words, born)) else None
 
 
 # --- Have they said anything else? --------------------------------------------------------------
@@ -324,7 +343,8 @@ INTRODUCTION = (
     | set(
         "am an and appointment been before birth birthday born calling can could date day first full get hello here hey hi "
         "is it like make my name names need never new o on patient register registered s d ll m schedule see speaking st nd rd "
-        "th there this time to visit want was doctor sorry number area code phone mobile digit digits whole wrong".split()
+        "th there this time to visit want was doctor sorry number area code phone mobile digit digits whole wrong last "
+        "spell spelled spelling letter letters double".split()
     )
 )
 
@@ -341,14 +361,10 @@ def only_who(words: str, name: str, born: date, number: str = "") -> bool:
         text = re.sub(rf"\b{phrase.replace("'", ' ')}\b", " ", text)
     said = _without(Counter(text.split()), born)
     said -= Counter(w for w in re.findall(r"[a-z]+|\d+", number.lower()) if w in DIAL or w.isdigit())
-    parts = re.findall(r"[a-z]+", _flat(name))
-    names = {"".join(parts[i:j]) for i in range(len(parts)) for j in range(i + 1, len(parts) + 1)}
+    theirs = name_words(_flat(words), name)
     return all(
-        w in INTRODUCTION
-        or (len(w) == 1 and w in "".join(parts))  # spelled out
-        or any(SequenceMatcher(None, w, n).ratio() >= 0.8 for n in names)
-        for w in said
-    )
+        w in INTRODUCTION or w in theirs or len(w) == 1 and w.isalpha() for w in said
+    )  # or spelled out
 
 
 def _without(said: Counter[str], born: date) -> Counter[str]:
@@ -413,23 +429,65 @@ def a_piece(words: str) -> bool:
     return len(_digits(words.lower())) >= 3
 
 
-def wrong_number(words: str) -> bool:
-    """The answer to "is that right?" is no, and it is about the phone number, not a name or a birth date."""
-    about_birth = re.search(rf"\b(born|birth|birthday|{MONTHS.replace(' ', '|')})\b", words.lower())
-    about_it = re.search(r"\b(number|digits?|phone|mobile)\b", words.lower()) or a_piece(words)
-    return details_right(words) is False and bool(about_it) and not about_birth
-
-
-def said_exactly(words: str, name: str, born: date) -> bool:
-    """Everything that would be written down was heard, letter by letter: a full name, said in one go or spelled
-    out, and a birth date. Looking somebody up may be off by a letter, because the clinic then says who it is. In
-    a new record it is the caller's words that become the clinic's."""
+def said_exactly(words: str, name: str) -> bool:
+    """The whole name was heard, letter by letter. In a new record it is the caller's words that become the clinic's,
+    and never the model's."""
     if not A_NAME.fullmatch(_flat(name)):
         return False
     said = re.findall(r"[a-z]+", _flat(words).replace("'", ""))
     wanted = re.sub(r"[^a-z]", "", _flat(name))
     runs = ("".join(said[i:j]) for i in range(len(said)) for j in range(i + 1, min(len(said), i + 40) + 1))
-    return wanted in runs and year_was_said(words, born.year) and _day_was_said(words, born)
+    return wanted in runs
+
+
+def birth_date_in(words: str) -> date | None:
+    """The last one they gave, in case they corrected themselves. So is the year: "nineteen thirty. 1985."
+
+    "March 17 1987" and "17 March 87" are the same day. In digits, 17/03/1987 can only be day first, and 01/02/1987 is
+    read the American way, as January 2. A day that does not exist is no date at all."""
+    text = in_digits(re.sub(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", r"\1/\2/\3", words))  # in_digits eats "-"
+    months, nth = MONTHS.replace(" ", "|"), "(?:st|nd|rd|th)?"
+    # "nineteen thirty. 1985" and "nineteen 1985": they started the year twice, or it was heard that way
+    year = r"(?:nineteen[\s.,]+)?(\d{4}|\d\d)\b(?:[\s.,]+((?:19|20)\d\d)\b)?"
+    found = list[tuple[int, date | None]]()
+    for m in re.finditer(rf"\b({months})\s+(?:the\s+)?(\d{{1,2}}){nth}[\s.,]+{year}", text):
+        found.append((m.end(), _real_date(m[4] or m[3], MONTHS.split().index(m[1]) + 1, m[2])))
+    for m in re.finditer(rf"\b(\d{{1,2}}){nth}\s+(?:of\s+)?({months})[\s.,]+{year}", text):
+        found.append((m.end(), _real_date(m[4] or m[3], MONTHS.split().index(m[2]) + 1, m[1])))
+    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", text):
+        month, day = (m[2], m[1]) if int(m[1]) > 12 else (m[1], m[2])
+        found.append((m.end(), _real_date(m[3], int(month), day)))
+    return max(found, key=lambda f: f[0])[1] if found else None
+
+
+def in_digits(text: str) -> str:
+    """Speech to text writes "March 5, 1985" one day and "March fifth, nineteen eighty five" the next."""
+    text = text.lower().replace("-", " ").replace("thirtieth", "30")
+    tens, teens, ones = "|".join(TENS[2:]), "|".join(ONES[10:]), "|".join(ONES[1:10])
+    text = re.sub(rf"\bninety (?=({tens})\b)", "nineteen ", text)  # how small speech models hear it
+    text = re.sub(
+        rf"\btwo thousand(?: and)?(?: ({ones}))?\b", lambda m: str(2000 + ONES.index(m[1] or "zero")), text
+    )
+
+    def a_year(m: re.Match[str]) -> str:
+        rest = ONES.index(m[2]) if m[2] in ONES else 10 * TENS.index(m[2]) + ONES.index(m[3] or "zero")
+        return str((1900 if m[1] == "nineteen" else 2000) + rest)
+
+    text = re.sub(rf"\b(nineteen|twenty) ({teens}|ten|{tens})\b(?: ({ones})\b)?", a_year, text)
+    text = re.sub(
+        rf"\b(twenty|thirty) ({'|'.join(NTH[:9])})\b",
+        lambda m: str(10 * TENS.index(m[1]) + NTH.index(m[2]) + 1),
+        text,
+    )
+    return re.sub(rf"\b({'|'.join(NTH[:20])})\b", lambda m: str(NTH.index(m[1]) + 1), text)
+
+
+def _real_date(year: str, month: int, day: str) -> date | None:
+    whole = int(year) if len(year) == 4 else 1900 + int(year) + 100 * (int(year) < 30)
+    try:
+        return date(whole, month, int(day))
+    except ValueError:
+        return None
 
 
 def details_right(words: str) -> bool | None:
@@ -439,21 +497,23 @@ def details_right(words: str) -> bool | None:
     return True if has_yes(words) and "?" not in words else None
 
 
-def may_be_the_same(one: str, other: str) -> bool:
-    """Two names with the same birth date. A twin is a yes too: better one call back than the same person twice."""
-    a, b = (re.sub(r"[^a-z]", "", _flat(name)) for name in (one, other))
-    surnames = surname_was_said(one, other.split()[-1]) or surname_was_said(other, one.split()[-1])
-    return surnames or SequenceMatcher(None, a, b).ratio() >= 0.7
+def what_is_wrong(words: str, asked: bool = False) -> str:
+    """The answer to "is that right?": "name", "birth date", "number", "something", or "" if they do not say no.
+
+    asked: they are answering "what should I change?", so "the number" is enough."""
+    if details_right(words) is not False and not asked:
+        return ""
+    text = words.lower()
+    if re.search(rf"\b(born|birth|birthday|{MONTHS.replace(' ', '|')})\b", text):
+        return "birth date"
+    if re.search(r"\b(names?|surname|spell\w*|spelt|letters?)\b", text):
+        return "name"
+    if re.search(r"\b(numbers?|digits?|phone|mobile)\b", text) or a_piece(words):
+        return "number"
+    return "" if asked and has_yes(words) else "something"
 
 
 def _flat(text: str) -> str:
     """Small letters, without accents."""
     parts = unicodedata.normalize("NFKD", text.lower().replace("\u2019", "'"))
     return "".join(c for c in parts if not unicodedata.combining(c))
-
-
-def _day_was_said(words: str, born: date) -> bool:
-    text = " ".join(re.findall(r"[a-z0-9]+", words.lower()))
-    month = rf"\b({MONTHS.split()[born.month - 1]}|0?{born.month})\b"
-    day = rf"\b(0?{born.day}(st|nd|rd|th)?|{NTH[born.day - 1]}|{_two_digits(born.day)})\b"
-    return bool(re.search(month, text) and re.search(day, text))

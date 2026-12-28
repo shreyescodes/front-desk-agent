@@ -1,9 +1,9 @@
 """Ears and voices to choose from. SPEECH picks one:
 
-deepgram  hosted, better with accents and noise. Needs DEEPGRAM_API_KEY. Use it for the 20 calls.
-local     free, on this machine, no key. Downloads about 600 MB once. Good for development.
-whisper   local, but the ears are Whisper: much better with names that are not English. Apple Silicon only.
-          Downloads 1.6 GB more, once.
+deepgram  hosted. Needs DEEPGRAM_API_KEY. DEEPGRAM_LANGUAGE=en-IN for callers from India.
+local     free, on this machine, no key: Parakeet hears, Kokoro speaks. Downloads about 1.1 GB, once.
+whisper   local, but Whisper hears. Apple Silicon only. Downloads 1.6 GB more, once.
+          evals/names.py has how well each of them hears Indian names.
 silent    no ears, and a voice that is only silence of the right length. For the text-mode tests.
 """
 
@@ -29,9 +29,11 @@ from pipecat.utils.time import time_now_iso8601
 
 from server.config import speech
 
+Sound = np.ndarray[Any, np.dtype[np.float32]]
+
 MODELS = Path(os.getenv("MODELS_DIR", Path(__file__).parent.parent / "models"))
-MOONSHINE = "sherpa-onnx-moonshine-base-en-int8"
-MOONSHINE_URL = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{MOONSHINE}.tar.bz2"
+PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+MOONSHINE = "sherpa-onnx-moonshine-base-en-int8"  # small, deaf to accents, and never hears what is not there
 WHISPER = os.getenv("WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
 WHISPER_FOLDER = MODELS / WHISPER.rsplit("/", 1)[-1]
 
@@ -59,29 +61,42 @@ def ears_and_voice() -> tuple[FrameProcessor | None, TTSService]:
         os.getenv("DEEPGRAM_URL") or "wss://api.deepgram.com"
     )  # evals/stand_in_speech.py, or their EU address
     aura = DeepgramTTSService.Settings(voice=os.getenv("DEEPGRAM_VOICE", "aura-2-helena-en"))
-    ears = DeepgramSTTService(api_key=key, base_url=url)
+    english = DeepgramSTTService.Settings(language=os.getenv("DEEPGRAM_LANGUAGE") or "en")
+    ears = DeepgramSTTService(api_key=key, base_url=url, settings=english)
     return ears, DeepgramTTSService(api_key=key, base_url=url, settings=aura)
 
 
 class LocalEars(SegmentedSTTService):
-    """Moonshine, a small speech model that runs on the CPU. Hears each stretch of speech when it ends."""
+    """Parakeet, on the CPU. Hears each stretch of speech when it ends."""
 
     wants_wav_segments = False
     segment_sample_rate = 16000
+    model = PARAKEET
 
     def __init__(self) -> None:
-        super().__init__(settings=STTSettings(model=MOONSHINE, language=None))
-        self._model = load_moonshine()
+        super().__init__(settings=STTSettings(model=self.model, language=None))
+        self.ready()
+
+    @staticmethod
+    def ready() -> None:
+        """Loaded once and shared by every call."""
+        load_parakeet()
+        load_moonshine()
+
+    def _listen(self, sound: Sound) -> str:
+        return listen(load_parakeet(), sound)
 
     def _hear(self, audio: bytes) -> str:
-        """A short "yes" after a second of silence comes out as nothing at all, so the silence goes first."""
-        sound = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768
-        loudness = np.abs(sound[: len(sound) // 320 * 320]).reshape(-1, 320).max(axis=1)  # 20 ms at a time
-        first = int(np.argmax(loudness > 0.1 * loudness.max(initial=0.0))) if len(loudness) else 0
-        stream = self._model.create_stream()
-        stream.accept_waveform(16000, sound[max(0, first - 10) * 320 :])
-        self._model.decode_stream(stream)
-        return str(stream.result.text).strip()
+        """Two pairs of ears. A lone "yes" needs both, because it can book an appointment, and because Parakeet and
+        Whisper hear one in a cough now and then. And where they hear nothing but a hum, Moonshine may have words."""
+        sound = without_silence(np.frombuffer(audio, dtype=np.int16).astype(np.float32) / np.float32(32768))
+        heard = self._listen(sound)
+        if heard and not phantom(heard):
+            return heard
+        second = listen(load_moonshine(), sound)
+        if (not heard or HUM.fullmatch(heard)) and not phantom(second):
+            return second
+        return heard if second else ""
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
         if text := await asyncio.to_thread(self._hear, audio):
@@ -89,23 +104,22 @@ class LocalEars(SegmentedSTTService):
 
 
 class WhisperEars(LocalEars):
-    """Whisper, on the graphics chip of an Apple Silicon Mac. It learned from far more voices than Moonshine did.
+    """Whisper, on the graphics chip of an Apple Silicon Mac.
 
     Not the framework's own Whisper service: that one writes every word the caller says into the log (R9).
-    It hears "Thank you." in noise, so Moonshine is asked too whenever that is all it heard.
     """
 
+    model = WHISPER
     _one_at_a_time = threading.Lock()  # one model for every call, and its graphics chip
 
-    def __init__(self) -> None:
-        SegmentedSTTService.__init__(self, settings=STTSettings(model=WHISPER, language=None))
+    @staticmethod
+    def ready() -> None:
         load_whisper()
-        self._model = load_moonshine()  # the second opinion
+        load_moonshine()
 
-    def _hear(self, audio: bytes) -> str:
+    def _listen(self, sound: Sound) -> str:
         import mlx_whisper  # type: ignore[import-untyped,import-not-found,unused-ignore]  # Apple Silicon only
 
-        sound = np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768
         with self._one_at_a_time:
             result = mlx_whisper.transcribe(
                 sound,
@@ -114,8 +128,21 @@ class WhisperEars(LocalEars):
                 temperature=0.0,  # no second, more inventive guess when the first one is unsure
                 condition_on_previous_text=False,
             )
-        heard = heard_in(result)
-        return "" if phantom(heard) and not super()._hear(audio) else heard
+        return heard_in(result)
+
+
+def without_silence(sound: Sound) -> Sound:
+    """Between two silences a short "yes" or "five zero six" can come out as nothing at all. A fifth of a second stays."""
+    loudness = np.abs(sound[: len(sound) // 320 * 320]).reshape(-1, 320).max(axis=1)  # 20 ms at a time
+    loud = np.flatnonzero(loudness > 0.1 * loudness.max(initial=0.0))
+    return sound[max(0, loud[0] - 10) * 320 : (loud[-1] + 11) * 320] if len(loud) else sound
+
+
+def listen(model: Any, sound: Sound) -> str:
+    stream = model.create_stream()
+    stream.accept_waveform(16000, sound)
+    model.decode_stream(stream)
+    return str(stream.result.text).strip()
 
 
 def heard_in(result: dict[str, Any]) -> str:
@@ -131,13 +158,19 @@ def heard_in(result: dict[str, Any]) -> str:
     return " ".join(text for text in kept if text)
 
 
+HUM = re.compile(r"(uh|um|m+-?h?m*)[.!,]?", re.IGNORECASE)
 PHANTOMS = re.compile(
-    r"(thank you( very much| for watching)?|thanks( for watching)?|you|bye)[.!]?", re.IGNORECASE
+    r"(thank you( very much| for watching)?|thanks( for watching)?|you|bye"
+    r"|yes|yeah|yep|yah|okay|ok|'?kay|sure|right)[.!,]?|" + HUM.pattern,
+    re.IGNORECASE,
 )
 
 
 def phantom(words: str) -> bool:
-    """What Whisper says when nobody spoke, and nothing more. In silence, its no-speech score stays at 0."""
+    """All that Whisper or Parakeet heard is something that they also hear when nobody spoke. In 480 made-up noises
+    Parakeet heard "yeah" or "okay" 22 times, and one of these books an appointment. So Moonshine is asked if there
+    was anything to hear: it heard nothing in any of them. A "no" is taken as it is. To lose one is worse than to
+    hear one too many."""
     return bool(PHANTOMS.fullmatch(words.strip()))
 
 
@@ -187,7 +220,7 @@ def share_kokoro() -> None:
 
 
 def fetch_models(whisper: bool = False) -> None:
-    """What SPEECH=local needs, once. Before the first call, because a 600 MB download during one is a dead line."""
+    """What SPEECH=local needs, once. Before the first call, because a 1 GB download during one is a dead line."""
     if whisper and not WHISPER_FOLDER.exists():
         print(f"Downloading Whisper (1.6 GB, once) to {MODELS} ...", flush=True)
         from huggingface_hub import snapshot_download
@@ -202,28 +235,46 @@ def fetch_models(whisper: bool = False) -> None:
     if not all(file.exists() for file in voice):
         print("Downloading the local voice (350 MB, once) ...", flush=True)
         tts._ensure_model_files(*voice)
-    if not (MODELS / MOONSHINE).exists():
-        print(f"Downloading the local ears (250 MB, once) to {MODELS} ...", flush=True)
-        MODELS.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=MODELS) as half:
-            archive = Path(half) / "archive"
-            with httpx.stream("GET", MOONSHINE_URL, follow_redirects=True, timeout=60) as reply:
-                reply.raise_for_status()
-                with open(archive, "wb") as file:
-                    for piece in reply.iter_bytes():
-                        file.write(piece)
-            with tarfile.open(archive) as tar:
-                tar.extractall(half, filter="data")
-            (Path(half) / MOONSHINE).rename(MODELS / MOONSHINE)  # only once all of it is there
+    if not whisper:
+        _fetch_ears(PARAKEET, "480 MB")
+    _fetch_ears(MOONSHINE, "250 MB")
+
+
+def _fetch_ears(name: str, size: str) -> None:
+    if (MODELS / name).exists():
+        return
+    print(f"Downloading the local ears ({size}, once) to {MODELS} ...", flush=True)
+    MODELS.mkdir(parents=True, exist_ok=True)
+    url = f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{name}.tar.bz2"
+    with tempfile.TemporaryDirectory(dir=MODELS) as half:
+        archive = Path(half) / "archive"
+        with httpx.stream("GET", url, follow_redirects=True, timeout=60) as reply:
+            reply.raise_for_status()
+            with open(archive, "wb") as file:
+                for piece in reply.iter_bytes():
+                    file.write(piece)
+        with tarfile.open(archive) as tar:
+            tar.extractall(half, filter="data")
+        (Path(half) / name).rename(MODELS / name)  # only once all of it is there
+
+
+@cache
+def load_parakeet():  # type: ignore[no-untyped-def]
+    import sherpa_onnx  # type: ignore[import-untyped]
+
+    _fetch_ears(PARAKEET, "480 MB")
+    names = {part: f"{part}.int8.onnx" for part in ("encoder", "decoder", "joiner")} | {
+        "tokens": "tokens.txt"
+    }
+    paths = {part: str(MODELS / PARAKEET / file) for part, file in names.items()}
+    return sherpa_onnx.OfflineRecognizer.from_transducer(**paths, num_threads=2, model_type="nemo_transducer")
 
 
 @cache
 def load_moonshine():  # type: ignore[no-untyped-def]
-    """Loaded once and shared by every call."""
-    import sherpa_onnx  # type: ignore[import-untyped]
+    import sherpa_onnx
 
-    fetch_models()
-    folder = MODELS / MOONSHINE
+    _fetch_ears(MOONSHINE, "250 MB")
     files = {
         "preprocessor": "preprocess.onnx",
         "encoder": "encode.int8.onnx",
@@ -231,7 +282,7 @@ def load_moonshine():  # type: ignore[no-untyped-def]
         "cached_decoder": "cached_decode.int8.onnx",
         "tokens": "tokens.txt",
     }
-    paths = {name: str(folder / file) for name, file in files.items()}
+    paths = {name: str(MODELS / MOONSHINE / file) for name, file in files.items()}
     return sherpa_onnx.OfflineRecognizer.from_moonshine(**paths, num_threads=2)
 
 
@@ -249,5 +300,5 @@ def load_whisper() -> None:
 
 def ready_ears() -> None:
     """Now, and not while the first caller waits."""
-    if speech(os.environ) == "whisper":
-        load_whisper()
+    if speech(os.environ) in ("local", "whisper"):
+        (WhisperEars if speech(os.environ) == "whisper" else LocalEars).ready()

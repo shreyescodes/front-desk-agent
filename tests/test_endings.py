@@ -287,10 +287,10 @@ async def test_911_does_not_wait_for_the_database(how: str) -> None:
 
 
 async def test_a_bug_or_a_dead_database_is_not_dead_air(phone: Phone) -> None:
-    async def boom(name: str, born: date) -> list[Patient]:
+    async def boom(born: date) -> list[Patient]:
         raise KeyError("born")
 
-    phone.clinic.find_patients = boom  # type: ignore[method-assign]
+    phone.clinic.born_on = boom  # type: ignore[method-assign]
     await phone.tell(MARIA, "identify_patient", **WHO)
     assert phone.said() == ["handoff"]
 

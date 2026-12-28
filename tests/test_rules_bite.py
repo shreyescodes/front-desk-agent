@@ -8,6 +8,7 @@ import contextlib
 import logging
 import uuid
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 import pytest
@@ -15,8 +16,9 @@ import pytest
 from core import desk as desk_module
 from core import policy as policy_module
 from core.booking import Bookings
-from core.clinic import Reply
+from core.clinic import Patient, Reply
 from core.desk import Desk
+from core.names import whose
 from core.policy import Policy, Result, State
 from core.reconciler import Reconciler
 from core.store import UNRESOLVED, Attempt
@@ -33,6 +35,13 @@ _details, _jobs = Policy.details_answered, Desk._jobs
 
 async def nothing(*_: Any) -> None:
     pass
+
+
+def believe_the_name_it_gives(m: Patch) -> None:
+    async def look_up(self: Desk, name: str, born: date) -> Patient | None:
+        return whose(name, await self._clinic.born_on(born))
+
+    m.setattr(Desk, "_look_up", look_up)
 
 
 def silence_means(result: Result) -> Callable[[Patch], None]:
@@ -193,7 +202,7 @@ REMOVALS: dict[str, tuple[Callable[[Patch], None], str]] = {
         "CONSENT",
     ),
     "trust the model about who is calling": (
-        lambda m: m.setattr(Desk, "_said_so", lambda self, patient: True),
+        believe_the_name_it_gives,
         "R7",
     ),
     "cancel the write when the caller speaks": (cancel_the_write_when_they_speak, "R3"),
@@ -232,7 +241,7 @@ REMOVALS: dict[str, tuple[Callable[[Patch], None], str]] = {
         "GUESS",
     ),
     "take a yes with another phone number in it for a yes": (
-        lambda m: m.setattr(desk_module.Desk, "_wrong_number", lambda *_: False),
+        lambda m: m.setattr(Desk, "_what_is_wrong", lambda *_: ""),
         "NUMBER",
     ),
     "hand off somebody who has only said hello": (

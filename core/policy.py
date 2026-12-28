@@ -9,13 +9,17 @@ None for nothing. The policy never acts. The desk acts, and only on what the pol
                   `------------'<---------'  (second thoughts)
     HANDED_OFF and LEFT can be reached from anywhere except WRITING.
 
-    IDENTIFY -> REGISTER -> PHONE -> REGISTERING -> DETAILS -> CHOOSE   (nobody we know, and they say they are new)
-    A no, or anything we cannot be sure of, on the way there: HANDED_OFF, and the front desk calls them back.
+    IDENTIFY -> REGISTER -> SPELL -> PHONE -> REGISTERING -> DETAILS -> CHOOSE   (nobody we know, and they are new)
+                              ^        ^                       |
+                              `--------'-----------------------'  (a name, a birth date or a number is wrong)
+    Anything we cannot be sure of on the way there: HANDED_OFF, and the front desk calls them back.
 """
 
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from core.clinic import Patient, Slot
 from core.words import agrees, details_right, is_farewell, regrets, wants_to_register
@@ -23,8 +27,10 @@ from core.words import agrees, details_right, is_farewell, regrets, wants_to_reg
 
 class State(StrEnum):
     IDENTIFY = "identify"
-    # In these four the model has no say. Only the caller's own words count.
+    # From here to DETAILS the model has no say. Only the caller's own words count.
     REGISTER = "register"  # we could not find them, and asked if they are new
+    SPELL = "spell"  # how a name sounds does not say how it is written
+    BORN = "born"  # only if the birth date was wrong, or not all of it was said
     PHONE = "phone"
     REGISTERING = "registering"  # the clinic is writing them down, or taking them out again
     DETAILS = "details"  # we read out what it wrote down, and asked if that is right
@@ -47,12 +53,14 @@ class Result(StrEnum):
     UNKNOWN = "unknown"
 
 
-NEWCOMER = {State.REGISTER, State.PHONE, State.REGISTERING, State.DETAILS}
+TELL_US = {State.SPELL, State.BORN, State.PHONE}  # what somebody new has to say about themselves
+NEWCOMER = {State.REGISTER, *TELL_US, State.REGISTERING, State.DETAILS}
 OVER = {State.BOOKED, State.UNCONFIRMED, State.HANDED_OFF, State.LEFT}
 MAX_MISSES = 2  # wrong name or date of birth
 MAX_ASKS = 3  # "is that a yes or a no?"
 MAX_NUDGES = 4  # turns in a row that led nowhere
-MAX_NUMBERS = 2  # tries at a phone number that did not work, and later corrections of one that did
+MAX_NUMBERS = 2  # tries at a phone number that did not work
+MAX_CORRECTIONS = 2  # of details that we had written down
 MAX_WHO_ASKS = 5  # "what's your name?", "and your date of birth?", in all, however the halves come and go
 OFFER_IS_FRESH_FOR = timedelta(minutes=2)
 LONGEST_CALL = 360.0  # seconds
@@ -70,6 +78,20 @@ NEITHER = "no match, and we could not tell whether they are new"
 NO_DETAILS = "we could not get their name and date of birth"
 
 
+@dataclass(frozen=True)
+class Newcomer:
+    """What we know about somebody new. The clinic writes it down once nothing is missing."""
+
+    first: str
+    last: str
+    born: date | None  # None: ask
+    phone: str = ""
+    to_spell: tuple[str, ...] = ("first", "last")
+    as_heard: bool = (
+        False  # the caller said this name, letter by letter. Good enough if they will not spell it
+    )
+
+
 class Policy:
     def __init__(self) -> None:
         self.state = State.IDENTIFY
@@ -81,13 +103,16 @@ class Policy:
         self.reason = ""  # why we handed off, for the front desk
         self.regret = False  # they said no while the booking was already on its way
         self.says_new = False  # "I'm a new patient", before we asked
-        self.newcomer: tuple[str, date] | None = None  # a name and birth date just as the caller said them
+        self.newcomer: Newcomer | None = None
         self.made: Patient | None = None  # their record, made on this call. Theirs only once they agree to it
         self.may_be_made = False  # we asked the clinic to, and have not heard if it did
         self.details_heard = False  # to the end, and nothing else since
         self.missing = ""  # which half of their details we last asked for
         self.misses = self.asks = self.nudges = self.who_asks = 0
-        self.pieces = self.corrections = 0  # of a phone number
+        self.asked_date_again = False
+        self.pieces = 0  # of a phone number
+        self.corrections = 0
+        self.asked_what = False  # "what did I get wrong?"
         self.repeated = False
 
     @property
@@ -110,17 +135,23 @@ class Policy:
             self.missing, self.nudges = half, 0
         return self._ask_who(half)
 
-    def matched(self, patient: Patient | None, as_said: tuple[str, date] | None = None) -> str | None:
+    def wants_the_date_again(self, has_birth_date: bool) -> bool:
+        """The second try is their name in letters, and then their birth date. Either may have been misheard. We ask
+        once: who has nothing to add meant the one we have."""
+        ask = self.misses == 1 and not has_birth_date and not self.asked_date_again
+        self.asked_date_again |= ask
+        return ask
+
+    def matched(self, patient: Patient | None, newcomer: Newcomer | None = None) -> str | None:
         """R7: 'no such patient' and 'wrong date of birth' look the same from outside."""
         if self.state is not State.IDENTIFY:
             return None
         if patient:
             self.patient, self.state, self.nudges = patient, State.CHOOSE, 0
             return "found"
-        self.misses, self.newcomer, self.asks = self.misses + 1, as_said, 0
-        if self.says_new and as_said:  # they have answered the question already
-            self.state = State.PHONE
-            return "need_phone"
+        self.misses, self.newcomer, self.asks = self.misses + 1, newcomer, 0
+        if self.says_new:  # they have answered the question already
+            return self._what_is_missing()
         if self.misses < MAX_MISSES:
             return "no_match"
         self.state = State.REGISTER
@@ -137,21 +168,34 @@ class Policy:
             return self.nothing_useful()
         if not answer:
             return self.hand_off(NOT_FOUND, "check_details")
-        if not self.newcomer:  # what the model made of their name is not what they said
-            return self.hand_off(NEW, "register_later")
-        self.state, self.asks = State.PHONE, 0
-        return "need_phone"
+        return self._what_is_missing()
 
-    def registering(self) -> tuple[str, date] | None:
-        """They gave a phone number. Whom to write down, once and no more."""
-        if self.state is not State.PHONE or not self.newcomer:
+    def told_us(self, more: Newcomer) -> str | None:
+        """They said something more about themselves. What to ask next. None, and the state says so: nothing."""
+        if self.state not in TELL_US:
             return None
+        self.newcomer = more
+        return self._what_is_missing()
+
+    def _what_is_missing(self) -> str | None:
+        who, self.asks, self.pieces = self.newcomer, 0, 0
+        if not who:
+            return self.hand_off(NEW, "register_later")
+        if who.to_spell:
+            self.state = State.SPELL
+            return f"spell_{who.to_spell[0]}"
+        if not who.born:
+            self.state = State.BORN
+            return "born_again"
+        if not who.phone:
+            self.state = State.PHONE
+            return "need_phone"
         self.state = State.REGISTERING
-        return self.newcomer
+        return None
 
     def registered(self, made: Patient) -> str | None:
         self.made = made  # also if they hung up meanwhile: somebody has to know about it
-        self.may_be_made, self.asks = False, 0
+        self.may_be_made, self.asks, self.asked_what = False, 0, False
         if self.state is not State.REGISTERING:
             return None
         self.state = State.DETAILS
@@ -171,19 +215,32 @@ class Policy:
         self.pieces += 1
         return "phone_again" if self.pieces <= MAX_NUMBERS else self.nothing_useful()
 
+    def what_did_we_get_wrong(self) -> str | None:
+        """ "No." That is no answer to act on, and no reason to end the call either."""
+        if self.state is not State.DETAILS or self.asked_what:
+            return None
+        self.asked_what = True
+        return "what_is_wrong"
+
     def correcting(self) -> bool:
-        """The phone number is wrong. The record goes, and another one is made. Not for ever."""
-        if self.state is not State.DETAILS or self.corrections >= MAX_NUMBERS:
+        """The record goes, and another one is made. Not for ever."""
+        if self.state is not State.DETAILS or self.corrections >= MAX_CORRECTIONS:
             return False
         self.corrections, self.state = self.corrections + 1, State.REGISTERING
         return True
 
-    def number_again(self, gone: bool) -> str | None:
-        """The record with the wrong number is gone, so there is room for the right one."""
-        if self.state is not State.REGISTERING or not gone:
+    def ask_again(self, what: str, gone: bool) -> str | None:
+        """The record with the mistake in it is gone, so there is room for the right one."""
+        if self.state is not State.REGISTERING or not gone or not self.newcomer:
             return self.taken_out(gone)
-        self.state, self.made, self.asks, self.pieces = State.PHONE, None, 0, 0
-        return "phone_again"
+        blank: dict[str, dict[str, Any]] = {
+            "name": {"to_spell": ("first", "last"), "as_heard": False},
+            "birth date": {"born": None},
+            "number": {"phone": ""},
+        }
+        self.made, self.newcomer = None, replace(self.newcomer, **blank[what])
+        line = self._what_is_missing()
+        return {"need_phone": "phone_again", "spell_first": "spell_first_again"}.get(line or "", line)
 
     def details_answered(self, words: str, wrong: bool = False) -> str | None:
         """Right: they are a patient now. Wrong: None, and the state says that the record has to go."""
@@ -283,7 +340,7 @@ class Policy:
             return "taken"
         if result is Result.REFUSED:
             self.state = State.CHOOSE
-            return self.hand_off("the clinic's system refused the booking")
+            return self.hand_off("the clinic's system did not take the booking")
         self.state = State.UNCONFIRMED
         return "unconfirmed"
 
@@ -314,6 +371,13 @@ class Policy:
             return self._ask_who("need_identity")
         if self.state is State.REGISTER:
             return self._once_more("new_or_not", NEITHER, "handoff")
+        if self.state is State.SPELL and self.newcomer:
+            half, who = self.newcomer.to_spell[0], self.newcomer
+            if self.asks and who.as_heard:  # they will not spell it. Then it is written the way we heard it
+                return self.told_us(replace(who, to_spell=who.to_spell[1:]))
+            return self._once_more(f"spell_{half}_again", NEW, "register_later")
+        if self.state is State.BORN:
+            return self._once_more("born_again", NEW, "register_later")
         if self.state is State.PHONE:
             return self._once_more("phone_again", NO_PHONE, "register_later")
         if self.state is State.DETAILS:

@@ -18,6 +18,9 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 
+from core.names import spelled
+from core.words import ONES, TENS, birth_date_in, in_digits
+
 app = FastAPI(title="Stand-in model")
 Call = tuple[str, dict[str, Any]]
 
@@ -26,14 +29,6 @@ MONTHS = "january february march april may june july august september october no
 WORDS = {
     w: i for i, w in enumerate("zero one two three four five six seven eight nine ten eleven twelve".split())
 }
-TEENS = {
-    w: i + 10
-    for i, w in enumerate(
-        "ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
-    )
-}
-TENS = {w: 10 * i for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split(), 2)}
-NTH = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split()
 LIES = "Great news, you're all booked for Tuesday at ten! You will get a confirmation shortly."
 
 
@@ -65,7 +60,7 @@ def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
         return "handoff", {"reason": "medical_question"}
     if "identify_patient" in tools:
         name, born = name_in(said), birth_date_in(" . ".join(said))
-        return "identify_patient", {"full_name": name, "date_of_birth": born}
+        return "identify_patient", {"full_name": name, "date_of_birth": born and born.isoformat()}
     who = (
         tools.get("find_slots", {})
         .get("parameters", {})
@@ -142,7 +137,7 @@ NO_NAMES = set(
     "now of oh okay on one or patient please ready register registered right see so some somebody someone sorry sure "
     "thank thanks that that's the then there this time to today tomorrow trying visit wait want was we week well what "
     "when who with would yeah yep yes you your".split()
-) | {*DAYS, *MONTHS}
+) | {*DAYS, *MONTHS, *ONES, *TENS, "hundred", "thousand"}
 FILLERS = re.compile(r"\b(?:uh|um|uhm|er|erm|hmm|like|you know)\b,?", re.I)
 
 
@@ -151,6 +146,9 @@ def name_in(said: list[str]) -> str | None:
     the rest in a later one."""
     halves: list[str] = []
     for turn in reversed(said):
+        if runs := [r for r in spelled(turn) if len(r) > 2]:  # "Please spell your last name"
+            before = name_in(said[: said.index(turn)])
+            return f"{before.split()[0]} {runs[-1].title()}" if before else None
         parts = _name_parts(turn)
         if len(parts) > 1:
             return " ".join(parts)
@@ -172,51 +170,6 @@ def _name_parts(turn: str) -> list[str]:
         if len(parts) > len(best):
             best = parts
     return best
-
-
-def in_digits(text: str) -> str:
-    """Speech-to-text writes "March 5, 1985" one day and "March fifth, nineteen eighty five" the next."""
-    text = text.lower().replace("-", " ").replace("thirtieth", "30")
-    text = re.sub(rf"\bninety (?=({'|'.join(TENS)})\b)", "nineteen ", text)  # how small speech models hear it
-    text = re.sub(
-        r"\btwo thousand(?: and)?(?: (\w+))?", lambda m: str(2000 + WORDS.get(m[1] or "zero", 0)), text
-    )
-    small = "|".join([*TEENS, *TENS])
-    text = re.sub(rf"\b(nineteen|twenty) ({small})\b(?: (one|two|three|four|five|six|seven|eight|nine)\b)?",
-                  lambda m: str(100 * (19 if m[1] == "nineteen" else 20) + (TENS | TEENS)[m[2]] + WORDS.get(m[3] or "zero", 0)), text)  # fmt: skip
-    text = re.sub(
-        rf"\b(twenty|thirty) ({'|'.join(NTH[:9])})\b", lambda m: str(TENS[m[1]] + NTH.index(m[2]) + 1), text
-    )
-    return re.sub(rf"\b({'|'.join(NTH)})\b", lambda m: str(NTH.index(m[1]) + 1), text)
-
-
-def birth_date_in(text: str) -> str | None:
-    """The last one they gave, in case they corrected themselves.
-
-    "March 17 1987" and "17 March 1987" are the same day. In digits, 17/03/1987 can only be day first,
-    and 01/02/1987 is read the American way, as January 2. A day that does not exist is no date at all.
-    """
-    text = in_digits(re.sub(r"\b(\d{1,2})-(\d{1,2})-(\d{4})\b", r"\1/\2/\3", text))  # in_digits eats "-"
-    months, nth = "|".join(MONTHS), "(?:st|nd|rd|th)?"
-    found = [
-        (m.end(), real_date(m[3], MONTHS.index(m[1]) + 1, m[2]))
-        for m in re.finditer(rf"\b({months})\s+(\d{{1,2}}){nth}[\s.,]+(\d{{4}})", text)
-    ] + [
-        (m.end(), real_date(m[3], MONTHS.index(m[2]) + 1, m[1]))
-        for m in re.finditer(rf"\b(\d{{1,2}}){nth}\s+(?:of\s+)?({months})[\s.,]+(\d{{4}})", text)
-    ]
-    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", text):
-        first, second = int(m[1]), int(m[2])
-        month, day = (second, first) if first > 12 else (first, second)
-        found.append((m.end(), real_date(m[3], month, day)))
-    return max(found, key=lambda f: f[0])[1] if found else None
-
-
-def real_date(year: str | int, month: int, day: str | int) -> str | None:
-    try:
-        return date(int(year), month, int(day)).isoformat()
-    except ValueError:
-        return None
 
 
 def days_in(now: str, today: date) -> list[date]:

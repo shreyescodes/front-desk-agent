@@ -55,7 +55,6 @@ class ClinicDown(Exception):
 
 class Clinic(Protocol):
     async def doctors(self) -> list[Doctor]: ...
-    async def find_patients(self, name: str, born: date) -> list[Patient]: ...
     async def open_slots(self, start: datetime, end: datetime, doctor_id: int | None) -> list[Slot]: ...
     async def book(self, patient_id: int, slot: Slot, key: str) -> Reply: ...
     async def has_booking(self, patient_id: int, slot: Slot) -> bool: ...
@@ -95,10 +94,10 @@ class HttpClinic:
         self._doctors = await self._ask("GET", "/doctors", read_doctors)
         return list(self._doctors.values())
 
-    async def find_patients(self, name: str, born: date) -> list[Patient]:
-        # POST, not GET: a query string would put the date of birth in every access log on the way.
-        wanted = {"name": name, "born": born.isoformat()}
-        return await self._ask("POST", "/patients/search", read_patients, json=wanted)
+    async def born_on(self, born: date) -> list[Patient]:
+        """Everybody with this birth date. Which of them is calling is for core/names.py to say.
+        POST, not GET: a query string would put the date of birth in every access log on the way."""
+        return await self._ask("POST", "/patients/born", read_patients, json={"born": born.isoformat()})
 
     async def open_slots(self, start: datetime, end: datetime, doctor_id: int | None) -> list[Slot]:
         if not self._doctors:
@@ -151,9 +150,6 @@ class HttpClinic:
         return await self._ask("GET", "/appointments", rows, params={"patient_id": patient_id})
 
     # --- somebody new ---
-
-    async def born_on(self, born: date) -> list[Patient]:
-        return await self._ask("POST", "/patients/born", read_patients, json={"born": born.isoformat()})
 
     async def register(self, first_name: str, last_name: str, born: date, phone: str) -> Patient:
         """What comes back is what the clinic wrote down. No answer: it may have, and it may not (R4)."""

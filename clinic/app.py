@@ -99,11 +99,6 @@ class Wanted(BaseModel):
     ends_at: datetime
 
 
-class Search(BaseModel):
-    name: str
-    born: date
-
-
 class Person(BaseModel):
     first_name: str = "Test"
     last_name: str = "Case"
@@ -232,27 +227,17 @@ async def capabilities() -> dict[str, bool]:
     return {"idempotency_keys": State.everyone.idempotency_keys}
 
 
-@app.post("/patients/search")
-async def search(who: Search) -> list[dict[str, Any]]:
-    must_be_up()
-    letters = "regexp_replace(lower(%s), '[^a-z]', '', 'g')"
-    found = await rows(
-        f"SELECT id, first_name, last_name, born FROM patient WHERE born = %s AND "
-        f"{letters.replace('%s', 'first_name || last_name')} = {letters}",
-        who.born, who.name,
-    )  # fmt: skip
-    for patient in found:
-        must_be_up(patient["id"])
-    return found
-
-
 @app.post("/patients/born")
 async def born_on(who: Born) -> list[dict[str, Any]]:
-    """To see if somebody new is really new."""
+    """Everybody with this birth date. By name would be easier, and nobody spells a name the way they say it."""
     must_be_up()
-    return await rows(
+    found = await rows(
         "SELECT id, first_name, last_name, born FROM patient WHERE born = %s ORDER BY id", who.born
     )
+    up = [patient for patient in found if not switches_for(patient["id"]).down]
+    if found and not up:
+        raise HTTPException(503, "the clinic system is down")
+    return up
 
 
 @app.post("/patients")

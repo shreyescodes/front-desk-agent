@@ -12,11 +12,12 @@ import httpx
 import pytest
 
 from core.booking import Bookings
-from core.clinic import HttpClinic, Slot
+from core.clinic import ClinicDown, HttpClinic, Slot
 from core.policy import Result
 from core.reconciler import Reconciler
-from core.store import Attempt, PgStore
+from core.store import Attempt, MemoryStore, PgStore
 from core.when import Clock
+from tests.phone import QuietClinic, Time
 
 B, U = Result.BOOKED, Result.UNKNOWN
 # clinic's fault, honours keys, what the call is told, appointments a moment later, attempt's final state
@@ -109,3 +110,26 @@ class OnlyThis:
 
     def __getattr__(self, name: str) -> object:
         return getattr(self._store, name)
+
+
+async def test_a_clinic_that_cannot_look_is_not_sent_a_booking() -> None:
+    """They heard "you're booked", hung up, and called again for the same time. The clinic is down when we look for it
+    and up again a moment later. "Could not look" was once taken for "not there", and they had two appointments."""
+
+    class DownForAMoment(QuietClinic):
+        async def has_booking(self, patient_id: int, slot: Slot) -> bool:
+            raise ClinicDown
+
+    clinic, told = DownForAMoment(Time()), list[Result]()
+    [slot, *_] = await clinic.open_slots(
+        datetime.min.replace(tzinfo=UTC), datetime.max.replace(tzinfo=UTC), None
+    )
+    clinic.booked = [(1, slot)]
+
+    async def finished(attempt: Attempt, result: Result) -> None:
+        told.append(result)
+
+    bookings = Bookings(clinic, MemoryStore(), Clock())
+    await bookings.send("a second call", 1, slot, finished)
+    await bookings.all_done(1)
+    assert told == [Result.REFUSED] and clinic.booked == [(1, slot)]

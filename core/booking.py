@@ -53,8 +53,11 @@ class Bookings:
         await finished(attempt, result)
 
     async def _write(self, attempt: Attempt) -> Result:
-        if await self._is_there(attempt):  # they hung up on the good news and called again
-            return Result.BOOKED
+        try:  # they may have hung up on the good news and called again
+            if await self._clinic.has_booking(attempt.patient_id, attempt.slot):
+                return Result.BOOKED
+        except ClinicDown:  # could not look is not "not there". Nothing is sent yet, so nothing is lost
+            return Result.REFUSED
         reply = await self._clinic.book(attempt.patient_id, attempt.slot, attempt.id)
         if reply is Reply.TAKEN and await self._is_there(attempt):  # by us: our request arrived twice
             return Result.BOOKED

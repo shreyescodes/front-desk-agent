@@ -340,7 +340,7 @@ class Policy:
             return "taken"
         if result is Result.REFUSED:
             self.state = State.CHOOSE
-            return self.hand_off("the clinic's system did not take the booking")
+            return self.hand_off("the clinic's system did not take the booking: see if they have it already")
         self.state = State.UNCONFIRMED
         return "unconfirmed"
 

@@ -22,11 +22,12 @@ from core.names import whose
 from core.policy import Policy, Result, State
 from core.reconciler import Reconciler
 from core.store import UNRESOLVED, Attempt
+from tests import test_failures
 from tests.world import BadClinic, one_day
 
 logging.getLogger("frontdesk").setLevel(logging.CRITICAL)
 Patch = pytest.MonkeyPatch
-_write = Bookings._write
+_write, _look = Bookings._write, Bookings._look
 _tool = Desk.tool
 _answered, _wrote = Policy.answered, Policy.wrote
 _started, _said = Desk.caller_started, Desk.caller_said
@@ -154,6 +155,16 @@ def no_database_guard(m: Patch) -> None:
     m.setattr("tests.world.MemoryStore.open", open_anyway)
 
 
+def look_blindly(where: Result) -> Callable[[Patch], None]:
+    """Could not look, and so it is not there. In one of the two places where a look decides something."""
+
+    async def look(self: Bookings, a: Any, *, not_there: Any, could_not_look: Result) -> Any:
+        otherwise = not_there if could_not_look is where else could_not_look
+        return await _look(self, a, not_there=not_there, could_not_look=otherwise)
+
+    return lambda m: m.setattr(Bookings, "_look", look)
+
+
 def both_of(*removals: Callable[[Patch], None]) -> Callable[[Patch], None]:
     def remove(m: Patch) -> None:
         for r in removals:
@@ -244,6 +255,7 @@ REMOVALS: dict[str, tuple[Callable[[Patch], None], str]] = {
         lambda m: m.setattr(Desk, "_what_is_wrong", lambda *_: ""),
         "NUMBER",
     ),
+    "believe a taken when we could not look whose it is": (look_blindly(Result.UNKNOWN), "R4"),
     "hand off somebody who has only said hello": (
         lambda m: m.setattr(desk_module, "only_hello", lambda _: False),
         "HELLO",
@@ -272,6 +284,13 @@ async def test_the_database_alone_stops_a_second_attempt(monkeypatch: Patch) -> 
     for seed in range(1500):
         world = await one_day(seed)
         assert not any(problem.startswith("R5") for problem in world.wrong)
+
+
+async def test_sending_a_booking_without_a_look_is_noticed(monkeypatch: Patch) -> None:
+    """The hostile days hardly ever get there: twice in 15,000, with a clinic made for it. One test does, every time."""
+    look_blindly(Result.REFUSED)(monkeypatch)
+    with pytest.raises(AssertionError):
+        await test_failures.test_a_clinic_that_cannot_look_is_not_sent_a_booking()
 
 
 def test_every_state_is_reachable_or_final() -> None:

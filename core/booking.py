@@ -53,14 +53,12 @@ class Bookings:
         await finished(attempt, result)
 
     async def _write(self, attempt: Attempt) -> Result:
-        try:  # they may have hung up on the good news and called again
-            if await self._clinic.has_booking(attempt.patient_id, attempt.slot):
-                return Result.BOOKED
-        except ClinicDown:  # could not look is not "not there". Nothing is sent yet, so nothing is lost
-            return Result.REFUSED
+        # They may have hung up on the good news and called again. Nothing is sent yet, so nothing is lost by stopping.
+        if early := await self._look(attempt, not_there=None, could_not_look=Result.REFUSED):
+            return early
         reply = await self._clinic.book(attempt.patient_id, attempt.slot, attempt.id)
-        if reply is Reply.TAKEN and await self._is_there(attempt):  # by us: our request arrived twice
-            return Result.BOOKED
+        if reply is Reply.TAKEN:  # by somebody else, or by us: our request may have arrived twice
+            return await self._look(attempt, not_there=Result.TAKEN, could_not_look=Result.UNKNOWN)
         if reply is Reply.UNSURE:
             if await self._is_there(attempt):
                 return Result.BOOKED
@@ -72,9 +70,18 @@ class Bookings:
             # A "no" to the second try says nothing about the first, which may still land. Only a yes counts.
             found = again is Reply.BOOKED or await self._is_there(attempt)
             return Result.BOOKED if found else Result.UNKNOWN
-        return {Reply.BOOKED: Result.BOOKED, Reply.TAKEN: Result.TAKEN}.get(reply, Result.REFUSED)
+        return Result.BOOKED if reply is Reply.BOOKED else Result.REFUSED
+
+    async def _look[T](self, attempt: Attempt, *, not_there: T, could_not_look: Result) -> T | Result:
+        """Could not look is not "not there" (R4). Whoever asks has to say what each of them means."""
+        try:
+            there = await self._clinic.has_booking(attempt.patient_id, attempt.slot)
+        except ClinicDown:
+            return could_not_look
+        return Result.BOOKED if there else not_there
 
     async def _is_there(self, attempt: Attempt) -> bool:
+        """Only where a wrong no does no harm: what follows is a safe second try, or "we do not know"."""
         try:
             return await self._clinic.has_booking(attempt.patient_id, attempt.slot)
         except ClinicDown:

@@ -61,6 +61,8 @@ class QuietClinic:
         return self.reply
 
     async def has_booking(self, patient_id: int, slot: Slot) -> bool:
+        if self.down:
+            raise ClinicDown
         return (patient_id, slot) in self.booked
 
     async def honours_keys(self) -> bool:

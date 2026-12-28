@@ -123,6 +123,7 @@ class BadClinic:
         self.registered: list[Patient] = []
         self.newest = 100
         self.jobs: set[asyncio.Task[None]] = set()
+        self.shaky = False  # a network that has just repeated a request often drops the next one
         self.trouble = self.late = 0  # how much of the dangerous part we reached
         day = datetime(2027, 1, 12, 14, 0, tzinfo=UTC)
         self.slots = [
@@ -131,8 +132,8 @@ class BadClinic:
         ]  # fmt: skip
 
     async def _maybe_down(self) -> None:
-        roll = self.rng.random()
-        if roll < 0.05:
+        roll, shaky, self.shaky = self.rng.random(), self.shaky, False
+        if roll < (0.5 if shaky else 0.05):
             raise ClinicDown
         if roll < 0.15:
             await self.time.pause(self.rng.uniform(0.2, 4))
@@ -179,7 +180,7 @@ class BadClinic:
     async def book(self, patient_id: int, slot: Slot, key: str) -> Reply:
         """What the clinic does and what we get to see are two different things."""
         how = self.rng.choice(
-            ["ok", "ok", "ok", "slow", "lost", "late", "late", "never", "500", "500 late", "no"]
+            ["ok", "ok", "ok", "slow", "lost", "late", "late", "never", "500", "500 late", "no", "twice"]
         )
         after = {"slow": self.rng.uniform(0.5, 4), "lost": self.rng.uniform(0, 4)}.get(how, 0.0)
         if "late" in how:
@@ -192,6 +193,9 @@ class BadClinic:
             job.add_done_callback(self.jobs.discard)
         if how == "no":
             return Reply.REFUSED
+        if how == "twice" and (self.keys or not self.overbooks):  # else it would make two, whatever we do
+            self.commit(patient_id, slot, key)  # repeated on the way, and we get the second answer
+            self.shaky = True
         if how == "500":
             if self.rng.random() < 0.5:
                 self.commit(patient_id, slot, key)

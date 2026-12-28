@@ -96,7 +96,7 @@ Appointments are not here. They live in the clinic's system, which is a differen
 | R2: model speech is locked from read-back to result | The model has no voice at all, at any point | A hostile model could say "you're all booked" before proposing anything, when the lock was off |
 | "yes" needs the model's label and no veto word | Also needs a yes in the caller's own words, and nothing in the turn that we did not say | With only a veto list, a bad label on "okay, Wednesday then" would book Tuesday |
 | `identify_patient` trusts the model's arguments | The name and birth date must also be in what the caller said. The name is compared by sound (`core/names.py`) | Otherwise a model could make up an identity and have it read out |
-| A write is sent, then looked up if it fails | It looks first, does not send when it could not look, and does not believe a "no" to the second try | The simulation booked the same visit twice, and filed a booked visit as refused |
+| A write is sent, then looked up if it fails | It looks first, does not send when it could not look, does not believe "taken" when it could not look whose it is, and does not believe a "no" to the second try | The simulation booked the same visit twice, and filed booked visits as refused and as taken |
 | Nothing about what happens between "yes" and sending | 1.5 seconds for second thoughts, and an honest answer to a "no" that comes too late | A spoken "Yes... actually no, wait" was booked |
 | A hang-up never loses a write | A yes just before a hang-up also counts, and a hang-up on the question becomes a job for the front desk | Whatever the caller believes when the line goes dead has to be true, or somebody has to call |
 | R6: no second request while one is open | Also none from somebody who is booked and has not been told, for a day | They would book a second visit |
@@ -123,6 +123,8 @@ Appointments are not here. They live in the clinic's system, which is a differen
 - If our own database is away when a call begins, and the bot dies before it is back, nobody finds out about that call.
 - After 15 minutes without a trace of a booking the front desk is told to check the schedule and book by hand. A clinic
   that commits even later than that ends up with two, unless they do check.
+- If the network repeats our request, and the clinic allows overbooking and does not honour keys, it makes two
+  appointments of it. We cannot prevent that from here.
 - A line counts as heard when there was sound for at least about half of its length. If the voice service dies in the
   second half of "you're booked with...", we think that they heard it.
 - "He can't breathe" silences what is being said at once, but the line about 911 still has to be made. That takes about

@@ -361,3 +361,25 @@ async def test_taken_by_ourselves(phone: Phone) -> None:
 
     phone.clinic.book = book  # type: ignore[method-assign]
     await is_booked(phone)
+
+
+async def test_taken_and_then_no_answer_is_not_a_no(phone: Phone) -> None:
+    """The same, and the clinic is down when we look whose it is. "Could not look" was taken for "somebody else's", so
+    they were offered another time, and had two appointments."""
+
+    async def book(patient_id: int, slot: Slot, key: str) -> Reply:
+        phone.clinic.booked.append((patient_id, slot))
+        phone.clinic.down = True
+        return Reply.TAKEN
+
+    phone.clinic.book = book  # type: ignore[method-assign]
+    await phone.up_to_the_read_back()
+    await phone.listen()
+    await phone.yes()
+    await phone.time.advance(SECOND_THOUGHTS + 1)
+    assert phone.said()[-1] == "unconfirmed"
+    assert [a.state for a in phone.store.attempts.values()] == [Saved.UNKNOWN]
+    phone.clinic.down = False
+    await Reconciler(phone.clinic, phone.store, phone.time).look()
+    assert "IS booked" in jobs(phone) or "Not confirmed yet" in jobs(phone)
+    assert [a.state for a in phone.store.attempts.values()] == [Saved.BOOKED]

@@ -20,7 +20,7 @@ claims success in every turn. Its claims are the lines crossed out. The caller h
 | The promise | No rule broken in the last 100,000 simulated bad days. 44 false "you're booked" from a hostile model, none spoken. [What is known to be open](docs/PLAN.md#known-holes) |
 | Indian names | 114 of 120 synthetic callers found at once, 117 after spelling the last name, and none taken for somebody else in 7,080 tries. [It was far worse](#a-second-failure) |
 | It is still checked when it is live | Every "you're booked" is compared with the clinic again, seconds later. A mismatch is an alert |
-| Tests | 1,063. In 32 of them one guard is taken away, to see that somebody notices |
+| Tests | 1,073. In 32 of them one guard is taken away, to see that somebody notices |
 | Load | 6 calls at once on one processor core: all booked, 95 in 100 replies within 1.0 s. 8 is the edge, 12 is too many |
 | Crash | `kill -9` in the middle of a booking: back after 7 seconds, and the front desk is told what became of it |
 | Deploy | A new version waits for the calls that are going on. The database only gets additions, so it can be rolled back |
@@ -129,6 +129,11 @@ This caller was a synthetic voice.
 | Taken for somebody else with the same birth date | | 0 of 7,080 |
 | Spelled names written down without a mistake | 69 of 240 | 190 of 240 |
 
+Live calls found one more cause later. Speech is cut wherever the caller draws breath, and half a name heard alone
+comes out as other words. While the agent asks who is calling, [the whole answer is now heard again](server/phone.py)
+as one. A yes or a no is still taken as it was first heard. The table was measured on unbroken clips, so it says nothing
+about this.
+
 Speaking the whole call found what the table could not. A breath after spelling was taken for the end of the answer, and
 so was a breath in the middle of a phone number. "Yes, I am new" was heard as "Yes, I am no". And the better ears heard
 "yeah" or "okay" in 22 of 480 noises, where a yes books an appointment. A lone "yes" now needs a second speech model that
@@ -173,7 +178,7 @@ make prove     # is it safe? No keys, a few minutes
 make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (1.1 GB, once)
 ```
 
-`make prove` runs 1,063 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 32 of
+`make prove` runs 1,073 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 32 of
 the tests each take one guard away and check that the simulation notices.
 
 With an OpenAI and a Deepgram key in `server/.env` (copy `server/.env.example`):

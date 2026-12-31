@@ -38,7 +38,7 @@ from server.cost import dollars
 from server.model import LanguageModel, instructions, tools_for
 from server.phone import Ear, Gate, Meter, Mouth, let_alarms_through, quiet_logs, tool_handler
 from server.records import Records
-from server.speech import ears_and_voice, ready_ears, share_small_models, talking_speed
+from server.speech import LocalEars, ears_and_voice, ready_ears, share_small_models, talking_speed
 
 RECORDINGS = os.getenv("RECORDINGS", "recordings")
 
@@ -106,7 +106,7 @@ async def bot(args: RunnerArguments) -> None:
         transport.input(),
         ears,
         users_side,
-        Gate(desk),
+        Gate(desk, ears if isinstance(ears, LocalEars) else None),
         model,
         mouth,
         voice,
@@ -135,6 +135,8 @@ async def bot(args: RunnerArguments) -> None:
     @users_side.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(_, __, message: UserTurnStoppedMessage) -> None:  # type: ignore[no-untyped-def]
         if not (message.content or "").strip():
+            if isinstance(ears, LocalEars):
+                ears.forget()  # a noise is no part of what they say next
             await desk.caller_made_a_noise()
 
     @latency.event_handler("on_latency_breakdown")

@@ -36,6 +36,7 @@ PARAKEET = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
 MOONSHINE = "sherpa-onnx-moonshine-base-en-int8"  # small, deaf to accents, and never hears what is not there
 WHISPER = os.getenv("WHISPER_MODEL", "mlx-community/whisper-large-v3-turbo")
 WHISPER_FOLDER = MODELS / WHISPER.rsplit("/", 1)[-1]
+PIECES = 20  # the most that are kept to hear again, so that a noisy room cannot fill the memory
 
 
 def talking_speed() -> float:
@@ -75,6 +76,7 @@ class LocalEars(SegmentedSTTService):
 
     def __init__(self) -> None:
         super().__init__(settings=STTSettings(model=self.model, language=None))
+        self._turn_sound = list[bytes]()  # the pieces of the turn that is going on
         self.ready()
 
     @staticmethod
@@ -99,8 +101,22 @@ class LocalEars(SegmentedSTTService):
         return heard if second else ""
 
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame | None, None]:
+        self._turn_sound = [*self._turn_sound, audio][-PIECES:]
         if text := await asyncio.to_thread(self._hear, audio):
             yield TranscriptionFrame(text, self._user_id, time_now_iso8601())
+
+    async def whole_turn(self) -> str:
+        """A turn is heard a piece at a time, cut wherever the caller drew breath, and half a name alone comes out as
+        other words. This hears all of it at once. Nothing to say if there was only one piece."""
+        pieces = self._turn_sound
+        words = await asyncio.to_thread(self._hear, joined(pieces)) if len(pieces) > 1 else ""
+        self._turn_sound = self._turn_sound[
+            len(pieces) :
+        ]  # not before: if we are cut off, they stay for next time
+        return words
+
+    def forget(self) -> None:
+        self._turn_sound = []
 
 
 class WhisperEars(LocalEars):
@@ -129,6 +145,12 @@ class WhisperEars(LocalEars):
                 condition_on_previous_text=False,
             )
         return heard_in(result)
+
+
+def joined(pieces: list[bytes]) -> bytes:
+    """One stretch of speech, with a short breath where each piece ended."""
+    sounds = [np.frombuffer(piece, dtype=np.int16).astype(np.float32) / np.float32(32768) for piece in pieces]
+    return (np.concatenate([without_silence(s) for s in sounds]) * 32768).astype(np.int16).tobytes()
 
 
 def without_silence(sound: Sound) -> Sound:

@@ -31,10 +31,16 @@ from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import FunctionCallParams
 
 from core.desk import ALARMS, Desk, Spoken
+from core.policy import State
+from core.words import urgent
 from server.model import tools_for
+from server.speech import LocalEars
 
 # Told to the client once played. Tests wait for these: a yes before the read-back is over does not count.
 REPORTED = {"read_back", "ask_again", "booked", "unconfirmed", "taken", "details", *ALARMS}
+# While we ask these, a name is coming, and a turn that was heard in pieces is heard again as a whole. Not where a yes
+# or a no is decided: that stays as it was first heard.
+ASKING_WHO = {State.IDENTIFY, State.SPELL}
 # People and machines need 0.05 to 0.08 seconds for a letter. Sound for less than this was not the whole line.
 SECONDS_PER_LETTER = 0.04
 
@@ -57,19 +63,35 @@ class AlarmStarts(DataFrame):
 class Gate(FrameProcessor):
     """Between the caller's words and the model."""
 
-    def __init__(self, desk: Desk) -> None:
+    def __init__(self, desk: Desk, ears: LocalEars | None = None) -> None:
         super().__init__()
-        self._desk = desk
+        self._desk, self._ears = desk, ears
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
         if isinstance(frame, InterruptionFrame):
             self._desk.caller_started()  # here, because the model is behind us and is about to be stopped
         if isinstance(frame, LLMContextFrame) and direction is FrameDirection.DOWNSTREAM:
-            if not await self._desk.caller_said(last_words(frame)):
+            if not await self._desk.caller_said(await self._words(frame)):
                 return  # the desk dealt with it: an emergency, or a call that is already decided
             frame.context.set_tools(tools_for(self._desk))
         await self.push_frame(frame, direction)
+
+    async def _words(self, frame: LLMContextFrame) -> str:
+        """What they said, for the desk and for the model."""
+        pieces = last_words(frame)
+        if not self._ears:
+            return pieces
+        if self._desk.policy.state not in ASKING_WHO or urgent(pieces):  # R8: hearing again may not lose it
+            self._ears.forget()
+            return pieces
+        whole = await self._ears.whole_turn()
+        if not whole:
+            return pieces
+        users = [m for m in frame.context.messages if isinstance(m, dict) and m.get("role") == "user"]
+        if users:
+            users[-1]["content"] = whole
+        return whole
 
 
 class Mouth(FrameProcessor):

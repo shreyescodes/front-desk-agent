@@ -102,3 +102,26 @@ def test_deepgram_is_told_which_english(
         monkeypatch.setenv("DEEPGRAM_LANGUAGE", given)
     hearing, _ = ears_and_voice()
     assert str(hearing._settings.language) == used  # type: ignore[union-attr]
+
+
+async def test_the_pieces_of_a_turn_are_heard_again_as_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    hearing, given = LocalEars.__new__(LocalEars), list[int]()
+    hearing._turn_sound, hearing._user_id = [], ""
+
+    def hear(audio: bytes) -> str:
+        given.append(len(audio) // 2)
+        return "words"
+
+    monkeypatch.setattr(hearing, "_hear", hear)
+    word = np.full(3200, 9000, np.int16).tobytes()
+    quiet = bytes(2 * 16000)
+    async for _ in hearing.run_stt(quiet + word + quiet):
+        pass
+    assert await hearing.whole_turn() == "", "one piece was already heard whole"
+    for _ in range(2):
+        async for _ in hearing.run_stt(quiet + word + quiet):
+            pass
+    given.clear()
+    assert await hearing.whole_turn() == "words"
+    assert given == [2 * (3200 + 2 * 3200)], "both pieces, less the silence between them"
+    assert await hearing.whole_turn() == "", "and the next turn starts empty"

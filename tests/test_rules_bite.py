@@ -22,7 +22,8 @@ from core.names import whose
 from core.policy import Policy, Result, State
 from core.reconciler import Reconciler
 from core.store import UNRESOLVED, Attempt
-from tests import test_failures
+from server import phone as phone_module
+from tests import test_failures, test_phone
 from tests.world import BadClinic, one_day
 
 logging.getLogger("frontdesk").setLevel(logging.CRITICAL)
@@ -291,6 +292,13 @@ async def test_sending_a_booking_without_a_look_is_noticed(monkeypatch: Patch) -
     look_blindly(Result.REFUSED)(monkeypatch)
     with pytest.raises(AssertionError):
         await test_failures.test_a_clinic_that_cannot_look_is_not_sent_a_booking()
+
+
+async def test_hearing_again_without_the_emergency_check_is_noticed(monkeypatch: Patch) -> None:
+    """The hostile days have no sound in them, so this guard of the second hearing has its own test."""
+    monkeypatch.setattr(phone_module, "urgent", lambda _: None)
+    with pytest.raises(AssertionError):
+        await test_phone.test_hearing_it_again_cannot_lose_an_emergency()
 
 
 def test_every_state_is_reachable_or_final() -> None:

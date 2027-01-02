@@ -13,20 +13,22 @@ import re
 import tarfile
 import tempfile
 import threading
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Sequence
 from functools import cache
 from pathlib import Path
 from typing import Any
 
 import httpx
 import numpy as np
-from pipecat.frames.frames import Frame, TranscriptionFrame, TTSAudioRawFrame
+from pipecat.frames.frames import ErrorFrame, Frame, TranscriptionFrame, TTSAudioRawFrame
 from pipecat.processors.frame_processor import FrameProcessor
 from pipecat.services.settings import STTSettings, TTSSettings
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.services.tts_service import TTSService
 from pipecat.utils.time import time_now_iso8601
 
+from core import lines
+from core.clinic import Doctor
 from server.config import speech
 
 Sound = np.ndarray[Any, np.dtype[np.float32]]
@@ -48,12 +50,8 @@ def ears_and_voice() -> tuple[FrameProcessor | None, TTSService]:
     if speech(os.environ) == "silent":
         return None, Silence()
     if speech(os.environ) in ("local", "whisper"):
-        share_kokoro()
-        from pipecat.services.kokoro.tts import KokoroTTSService
-
-        voice = KokoroTTSService.Settings(voice=os.getenv("KOKORO_VOICE", "af_heart"))
         hearing: LocalEars = WhisperEars() if speech(os.environ) == "whisper" else LocalEars()
-        return hearing, KokoroTTSService(settings=voice)
+        return hearing, LocalVoice(local_prompts())
     from pipecat.services.deepgram.stt import DeepgramSTTService
     from pipecat.services.deepgram.tts import DeepgramTTSService
 
@@ -196,6 +194,91 @@ def phantom(words: str) -> bool:
     return bool(PHANTOMS.fullmatch(words.strip()))
 
 
+# This is an allowlist. Never use an unbounded text cache for names, phone numbers or appointments.
+PUBLIC_PROMPTS = frozenset((*lines.FIXED.values(), lines.UNAVAILABLE))
+
+
+class PromptAudio:
+    """Share the local voice and reusable phrases. Each call has its own Pipecat service."""
+
+    def __init__(self, engine: Any, voice: str) -> None:
+        self.engine, self.voice = engine, voice
+        self.fixed: dict[str, tuple[bytes, int]] = {}
+        self.preference: tuple[str, tuple[bytes, int]] | None = None
+        self._preparing = asyncio.Lock()
+
+    async def prepare_preference(self, doctors: Sequence[Doctor]) -> None:
+        """Keep just the current clinic's doctor question. It can change between calls."""
+        text = lines.need_preference(doctors)
+        async with self._preparing:
+            if not self.preference or self.preference[0] != text:
+                self.preference = text, await asyncio.to_thread(self.render, text)
+
+    def render(self, text: str) -> tuple[bytes, int]:
+        if text in self.fixed:
+            return self.fixed[text]
+        if self.preference and self.preference[0] == text:
+            return self.preference[1]
+        samples, rate = self.engine.create(text, voice=self.voice, lang="en-us")
+        audio = (samples * 32767).astype(np.int16).tobytes(), int(rate)
+        if text in PUBLIC_PROMPTS:
+            self.fixed[text] = audio
+        return audio
+
+
+@cache
+def local_prompts() -> PromptAudio:
+    import onnxruntime as rt  # type: ignore[import-untyped]
+    from kokoro_onnx import Kokoro
+    from pipecat.services.kokoro.tts import KOKORO_CACHE_DIR
+
+    # Leave CPU time for recognition, turn detection and the browser during synthesis.
+    settings = rt.SessionOptions()
+    settings.intra_op_num_threads = 3
+    settings.inter_op_num_threads = 1
+    settings.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    model = rt.InferenceSession(str(KOKORO_CACHE_DIR / "kokoro-v1.0.onnx"), sess_options=settings)
+    engine = Kokoro.from_session(model, str(KOKORO_CACHE_DIR / "voices-v1.0.bin"))
+    return PromptAudio(engine, os.getenv("KOKORO_VOICE", "af_heart"))
+
+
+class LocalVoice(TTSService):
+    """Play fixed audio immediately. Keep one context and one playback boundary per desk line."""
+
+    def __init__(self, prompts: PromptAudio) -> None:
+        super().__init__(
+            sample_rate=24000,
+            push_start_frame=True,
+            push_stop_frames=True,
+            settings=TTSSettings(model="kokoro", voice=prompts.voice, language=None),
+        )
+        self.prompts = prompts
+
+    def can_generate_metrics(self) -> bool:
+        return True
+
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame, None]:
+        await self.start_tts_usage_metrics(text)
+        # Start the apology while Kokoro renders the actual alternatives. Never split a
+        # confirmation or read-back: a partial rendering must not count as a complete offer.
+        prefix = lines.UNAVAILABLE + " "
+        parts = [text]
+        if text.startswith(prefix):
+            first, between, second = text[len(prefix) :].partition(", or ")
+            parts = (
+                [lines.UNAVAILABLE, first + ",", "or " + second] if between else [lines.UNAVAILABLE, first]
+            )
+        try:
+            for part in parts:
+                sound = self.prompts.fixed.get(part) or await asyncio.to_thread(self.prompts.render, part)
+                await self.stop_ttfb_metrics()
+                yield TTSAudioRawFrame(sound[0], sound[1], 1, context_id=context_id)
+        except Exception as exc:
+            yield ErrorFrame(error=f"Local speech failed: {type(exc).__name__}")
+        finally:
+            await self.stop_ttfb_metrics()
+
+
 class Silence(TTSService):
     """Takes as long as speaking would (scaled down), so timing rules are still exercised."""
 
@@ -214,7 +297,7 @@ class Silence(TTSService):
 def share_small_models() -> None:
     """Every call loads its own copy of the two models that tell when somebody is speaking and when they are done. That
     is 40 MB a call, and the memory does not come back. They keep nothing about a call, so one copy each will do."""
-    import onnxruntime  # type: ignore[import-untyped]
+    import onnxruntime
 
     onnxruntime.disable_telemetry_events()  # it would tell its makers about every model that is loaded
     load, loaded = onnxruntime.InferenceSession, dict[str, object]()
@@ -324,3 +407,8 @@ def ready_ears() -> None:
     """Now, and not while the first caller waits."""
     if speech(os.environ) in ("local", "whisper"):
         (WhisperEars if speech(os.environ) == "whisper" else LocalEars).ready()
+        # Synthesize these once on startup instead of while the first caller waits.
+        prompts = local_prompts()
+        for key in ("greeting", "found", "need_birth_date", "shall_i", "sending", "emergency", "crisis"):
+            prompts.render(lines.FIXED[key])
+        prompts.render(lines.UNAVAILABLE)

@@ -78,7 +78,12 @@ def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
             after = (days[0] + timedelta(days=1)).isoformat()
             doctor = next((d for d in doctors if d.lower() in offered), "any")
             return "find_slots", {"doctor": doctor, "day_from": after, "day_to": after, "part_of_day": "any", "exact_time": time_in(offered)}  # fmt: skip
-        if search and re.search(r"\b(no|instead|rather|change|different|actually)\b", now):
+        if search and (
+            re.search(r"\b(no|instead|rather|change|different|actually)\b", now)
+            or (search["day_from"] and not option_in(now, f"1 = {offered}"))
+        ):
+            if search["doctor"] == "any" and not re.search(r"\b(any|either)\b", now):
+                search["doctor"] = next((d for d in doctors if d.lower() in offered), "any")
             return "find_slots", search
         if re.search(r"\b(no|nope|not|wait|don't)\b", now):
             return "caller_answer", {"answer": "change" if "different" in now or "change" in now else "no"}
@@ -87,8 +92,15 @@ def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
             now,
         )
         return "caller_answer", {"answer": "yes" if yes else "unclear"}
-    if "propose_booking" in tools and (option := option_in(now, tools["propose_booking"]["description"])):
-        return "propose_booking", {"option": option}
+    if "propose_booking" in tools:
+        options = tools["propose_booking"]["description"]
+        doctor = search and search["doctor"]
+        if option := option_in(now, options, doctor):
+            return "propose_booking", {"option": option}
+        if search and doctor == "any" and not re.search(r"\b(any|either)\b", now):
+            previous = [d for d in doctors if f"= {d}," in options]
+            if len(previous) == 1:
+                search["doctor"] = previous[0]
     return "find_slots", search or dict.fromkeys(
         ("doctor", "day_from", "day_to", "part_of_day", "exact_time")
     )
@@ -172,11 +184,27 @@ def _name_parts(turn: str) -> list[str]:
     return best
 
 
+SHORT_MONTHS = {month[:3]: month for month in MONTHS}
+MONTH = "|".join(MONTHS)
+CALENDAR_DAY = re.compile(rf"\b({MONTH})\s+(?:the\s+)?(\d{{1,2}})(?:st|nd|rd|th)?\b(?!,?\s+\d{{4}})")
+
+
+def calendar_words(now: str) -> str:
+    """Normalize 'Jan 14th' and 'the fourteenth of January' to month-first wording."""
+    words = re.sub(rf"\b({'|'.join(SHORT_MONTHS)})\b\.?", lambda m: SHORT_MONTHS[m[1]], in_digits(now))
+    return re.sub(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+(?:of\s+)?({MONTH})\b", r"\2 \1", words)
+
+
 def days_in(now: str, today: date) -> list[date]:
-    """ "April 9" and "April 9th" are days to look for. "April 9, 1970" is a birthday."""
-    found = re.findall(rf"\b({'|'.join(MONTHS)})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b(?!,?\s+\d{{4}})", now)
-    days = [(MONTHS.index(month) + 1, int(day)) for month, day in found]
-    return [date(today.year + (month < today.month), month, day) for month, day in days]
+    """Exclude birthdays and impossible dates."""
+    days = []
+    for name, day in CALENDAR_DAY.findall(calendar_words(now)):
+        month = MONTHS.index(name) + 1
+        try:
+            days.append(date(today.year + (month < today.month), month, int(day)))
+        except ValueError:
+            return []
+    return days
 
 
 def search_in(now: str, today: date, doctors: Sequence[str] = ()) -> dict[str, Any] | None:
@@ -186,6 +214,8 @@ def search_in(now: str, today: date, doctors: Sequence[str] = ()) -> dict[str, A
         if name in now:
             ahead = (i - today.weekday() - 1) % 7 + 1
             first = last = today + timedelta(days=ahead)
+    if "today" in now:
+        first = last = today
     if "tomorrow" in now:
         first = last = today + timedelta(days=1)
     if days := days_in(now, today):
@@ -206,6 +236,9 @@ def search_in(now: str, today: date, doctors: Sequence[str] = ()) -> dict[str, A
 
 
 def time_in(now: str) -> str | None:
+    if re.search(r"\bnoon\b", now):
+        return "12:00"
+    now = re.sub(r"\b(\d{1,2})\.(\d{2})\b", r"\1:\2", now)
     now = re.sub(r"half past (\w+)", lambda m: f"at {m[1]} thirty", now)
     found = re.search(
         rf"\b(?:at\s+)?(\d{{1,2}}|{'|'.join(WORDS)})(?::(\d\d)|\s+(thirty))?\s*(a\.?m|p\.?m|o'clock)?\b",
@@ -228,21 +261,51 @@ def after_at(now: str) -> str:
     return found[1] if found else ""
 
 
-def option_in(now: str, description: str) -> int | None:
+def option_in(now: str, description: str, doctor: str | None = None) -> int | None:
     offered = re.findall(r"(\d) = ([^;]+)", description)
-    for n, words in enumerate((("first", "earliest"), ("second",), ("third", "last"))):
-        if any(w in now for w in words) and n < len(offered):
-            return n + 1
-    if len(offered) == 1 and re.search(r"\b(yes|yeah|sure|okay|ok|works|good|perfect|great)\b", now):
-        return 1
-    wanted = time_in(now) or time_in(f"at {now}")
+    # A day with an explicit time is a single request. Never pick a different time
+    # just because the weekday matches, or a different day just because the hour does.
+    if re.search(r"\b(no|not|neither|don't|doesn't|can't|cannot|won't|or|today|tomorrow|week)\b", now):
+        return None
+    plain = calendar_words(now)
+    calendar_day = CALENDAR_DAY.search(plain)
+    weekday = next((day for day in DAYS if day in now), None)
+    wanted = time_in(now)
+    position, day = None, None
+    if not calendar_day:
+        for n, words in enumerate((("first", "earliest", "1st"), ("second", "2nd"), ("third", "3rd")), 1):
+            if any(re.search(rf"\b{w}\b", now) for w in words):
+                position = n
+        if "last" in now.split():
+            position = len(offered)
+        if not position and not weekday:
+            # "The fourteenth" is a date. A lone "ten" can also be a time.
+            if number := re.search(r"\b(?:the )?(\d{1,2})(?:st|nd|rd|th)?\b", plain):
+                if not wanted and (int(number[1]) > 12 or number[0] != number[1] or now != plain):
+                    day = int(number[1])
+            if not day:
+                wanted = wanted or time_in(f"at {now}")
+    if not (position or day or wanted or weekday or calendar_day):
+        if len(offered) == 1 and re.search(r"\b(yes|yeah|sure|okay|ok|works|good|perfect|great)\b", now):
+            return 1
+        return None
+    matches = []
     for number, what in offered:
-        if wanted and time_in(f"at {what.rsplit(' at ', 1)[-1].lower()}") == wanted:
-            return int(number)
-    for number, what in offered:
-        if any(day in now and day in what.lower() for day in DAYS):
-            return int(number)
-    return None
+        if doctor and doctor != "any" and not what.startswith(doctor + ","):
+            continue
+        label = what.lower()
+        if position and position != int(number):
+            continue
+        if day and f" {day} at " not in label:
+            continue
+        if weekday and weekday not in label:
+            continue
+        if calendar_day and f"{calendar_day[1]} {int(calendar_day[2])} at " not in label:
+            continue
+        if wanted and time_in("at " + label.rsplit(" at ", 1)[-1]) != wanted:
+            continue
+        matches.append(int(number))
+    return matches[0] if len(matches) == 1 else None
 
 
 # --- the wire format ----------------------------------------------------------------------------

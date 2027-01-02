@@ -35,22 +35,27 @@ async function get<T>(path: string): Promise<T | null> {
   }
 }
 
-/** Asks again every second, because a page that is watched during a call has to keep up with it. Not while nobody
- *  is looking: a tab that was left open must not keep the server awake. */
+/** Poll only a visible tab. A slow response must never overwrite a newer transcript. */
 function useLatest<T>(path: string | null, every = 1000): T | null | undefined {
   const [value, setValue] = useState<{ path: string; data: T | null }>();
   useEffect(() => {
     if (!path) return;
     let stop = false;
+    let pending = false;
     const look = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
       const data = await get<T>(path);
+      pending = false;
       if (!stop) setValue({ path, data });
     };
     look();
-    const timer = setInterval(() => document.hidden || look(), every);
+    const timer = setInterval(look, every);
+    document.addEventListener("visibilitychange", look);
     return () => {
       stop = true;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", look);
     };
   }, [path, every]);
   return value && value.path === path ? value.data : undefined;
@@ -62,8 +67,10 @@ export default function Page() {
   useEffect(() => void get<Me>("/api/me").then(setMe), []);
   const calls = useLatest<Listed[]>("/api/calls");
   const newest = (calls?.find((c) => c.mine) ?? calls?.[0])?.id ?? null; // a visitor's own call before the owner's
-  const id = picked ?? newest;
-  const call = useLatest<Call>(id && `/api/calls/${id}`);
+  // Dial returns the id before the calls list refreshes. Only accelerate this live transcript.
+  const [live, setLive] = useState<string | null>(null);
+  const id = picked ?? live ?? newest;
+  const call = useLatest<Call>(id && `/api/calls/${id}`, live && live === id ? 250 : 1000);
   return (
     <div className="desk">
       <main>
@@ -73,7 +80,7 @@ export default function Page() {
         <p className="sign-in">
           Front desk or patient? <a href="/login/">Sign in</a>
         </p>
-        <Phone me={me} setMe={setMe} onDial={() => pick(null)} />
+        <Phone me={me} setMe={setMe} onDial={() => pick(null)} onLive={setLive} />
         {me && <ClinicSwitch key={me.name + me.born} />}
         {calls && calls.length > 0 && (
           <nav aria-label="Calls">
@@ -264,7 +271,7 @@ function Said({ row }: { row: Row }) {
       </p>
       {row.reply && row.reply.seconds >= 0.05 && (
         <p className="note">
-          Reply took {row.reply.seconds.toFixed(1)} s: {parts(row.reply.parts)}.
+          Reply took {row.reply.seconds.toFixed(1)} s{parts(row.reply.parts)}.
         </p>
       )}
     </div>
@@ -274,12 +281,18 @@ function Said({ row }: { row: Row }) {
 function parts(all: { what: string; seconds: number }[]): string {
   const sums = new Map<string, number>();
   for (const { what, seconds } of all) sums.set(PARTS[what] ?? what, (sums.get(PARTS[what] ?? what) ?? 0) + seconds);
-  return [...sums].filter(([, s]) => s >= 0.05).map(([what, s]) => `${s.toFixed(1)} ${what}`).join(", ");
+  const details = [...sums].filter(([, s]) => s >= 0.05).map(([what, s]) => `${s.toFixed(1)} ${what}`).join(", ");
+  return details ? ` (${details})` : "";
 }
 
 const birthday = new Intl.DateTimeFormat("en-US", { dateStyle: "long", timeZone: "UTC" });
 
-function Phone({ me, setMe, onDial }: { me: Me | null; setMe: (me: Me) => void; onDial: () => void }) {
+function Phone({ me, setMe, onDial, onLive }: {
+  me: Me | null;
+  setMe: (me: Me) => void;
+  onDial: () => void;
+  onLive: (callId: string | null) => void;
+}) {
   const [line, setLine] = useState<Line | "dialling" | null>(null);
   const [problem, setProblem] = useState("");
   async function call() {
@@ -287,7 +300,10 @@ function Phone({ me, setMe, onDial }: { me: Me | null; setMe: (me: Me) => void; 
     setLine("dialling");
     onDial();
     try {
-      setLine(await dial(() => setLine(null)));
+      setLine(await dial(() => {
+        onLive(null);
+        setLine(null);
+      }, onLive));
     } catch (e) {
       const refused = e instanceof DOMException && e.name === "NotAllowedError";
       setProblem(refused ? "The browser did not allow the microphone. Allow it for this page and call again." : String((e as Error).message));

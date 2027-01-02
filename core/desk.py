@@ -9,7 +9,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import date
+from datetime import date, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -548,29 +548,56 @@ class Desk:
 
     async def _find(self, args: dict[str, Any]) -> Handled:
         turn = self._turn
-        span = window(args.get("day_from"), args.get("day_to"), self._clock.now())
+        now = self._clock.now()
+        span = window(args.get("day_from"), args.get("day_to"), now)
+        today = now.astimezone(CLINIC_TZ).date()
+        # In the last hour of today even a normally open clinic has no eligible slot.
+        late_today = not span and args.get("day_from") == args.get("day_to") == today.isoformat()
         said_something = args.get("doctor") or args.get("day_from") or args.get("day_to")
         who = self.policy.patient
         if who and turn == self._found_in and only_who(self._all_words, who.name, who.born, self._number):
             said_something = (
                 None  # we asked it again after "I found you". The day is its own idea, not the caller's
             )
-        if self.policy.state not in (State.CHOOSE, State.READ_BACK) or not span or not said_something:
+        if (
+            self.policy.state not in (State.CHOOSE, State.READ_BACK)
+            or not (span or late_today)
+            or not said_something
+        ):
             await self._say(self.policy.nothing_useful())
             return Handled("not enough yet")
         doctor = next((d.id for d in self.doctors if d.name == args.get("doctor")), None)
-        slots = await self._checking(self._clinic.open_slots(*span, doctor))
-        if turn != self._turn:
+        exact, part = args.get("exact_time"), args.get("part_of_day")
+        slots = await self._checking(self._openings(span, doctor)) if span else []
+        if turn != self._turn or self._talking:
             return Handled("the caller said something else meanwhile")
-        exact = args.get("exact_time")
-        slots = [s for s in slots if span[0] <= s.starts_at <= span[1]]  # whatever the clinic sends
-        wanted = [s for s in slots if fits(s, args.get("part_of_day"), exact)]
-        line = self.policy.offered(wanted or closest(slots, exact))
+        wanted = [s for s in slots if fits(s, part, exact)]
+        # If only the preferred part of the day is full, keep the actual date.
+        choices = wanted or (closest(slots, exact) if exact else slots)
+        other_dates = False
+        if not choices:
+            last = span[1].astimezone(CLINIC_TZ).date() if span else today
+            later = window(last + timedelta(days=1), last + timedelta(days=14), self._clock.now())
+            if later:
+                available = await self._checking(self._openings(later, doctor))
+                if turn != self._turn or self._talking:
+                    return Handled("the caller said something else meanwhile")
+                choices = alternative_dates(available, part, exact)
+                other_dates = bool(choices)
+        line = self.policy.offered(choices)
         if exact and len(wanted) == 1:
             # They named a time and it is free. Go straight to the read-back, not to a list of one.
             return await self._propose({"option": 1})
-        await self._say(line)
+        await self._say(line, other_dates=other_dates)
         return Handled("offered: " + "; ".join(describe_slot(s) for s in self.policy.options))
+
+    async def _openings(self, span: tuple[datetime, datetime], doctor: int | None) -> list[Slot]:
+        slots = await self._clinic.open_slots(*span, doctor)
+        return [
+            s
+            for s in slots
+            if span[0] <= s.starts_at <= span[1] and (doctor is None or s.doctor.id == doctor)
+        ]
 
     async def _propose(self, args: dict[str, Any]) -> Handled:
         option = args.get("option")
@@ -712,14 +739,14 @@ class Desk:
 
     # --- helpers ------------------------------------------------------------------------------
 
-    async def _say(self, key: str | None) -> None:
+    async def _say(self, key: str | None, *, other_dates: bool = False) -> None:
         p = self.policy
         if key is None or self._ended or p.urgent and key not in ALARMS:  # nothing comes after "call 911"
             return
         if key == "need_preference":
             text = lines.need_preference(self.doctors)
         elif key == "options":
-            text = lines.options(p.options)
+            text = lines.options(p.options, other_dates=other_dates)
         elif key == "read_back" and p.offer and p.patient:
             text = self._read_back = lines.read_back(p.offer, p.patient)
         elif key == "ask_again" and p.offer:
@@ -818,18 +845,35 @@ def fits(slot: Slot, part_of_day: Any, exact_time: Any) -> bool:
     return {"morning": local.hour < 12, "afternoon": local.hour >= 12}.get(str(part_of_day), True)
 
 
-def closest(slots: list[Slot], exact_time: Any) -> list[Slot]:
-    """They asked for ten and ten is gone: offer half past nine, not eight in the morning."""
+def distance_in_minutes(slot: Slot, exact_time: Any) -> int:
+    local = slot.starts_at.astimezone(CLINIC_TZ)
     try:
         hour, minute = map(int, str(exact_time).split(":"))
     except ValueError:
-        return []
+        return 0
+    return abs(local.hour * 60 + local.minute - hour * 60 - minute)
 
-    def distance(s: Slot) -> int:
-        local = s.starts_at.astimezone(CLINIC_TZ)
-        return abs(local.hour * 60 + local.minute - hour * 60 - minute)
 
-    return sorted(sorted(slots, key=distance)[:3], key=lambda s: s.starts_at)
+def closest(slots: list[Slot], exact_time: Any) -> list[Slot]:
+    """They asked for ten and ten is gone: offer half past nine, not eight in the morning."""
+    nearest = sorted(slots, key=lambda s: distance_in_minutes(s, exact_time))[:3]
+    return sorted(nearest, key=lambda s: s.starts_at)
+
+
+def alternative_dates(slots: list[Slot], part: Any, exact: Any) -> list[Slot]:
+    """One appointment per clinic day. Prefer the requested time, then the nearest opening."""
+    by_day: dict[date, list[Slot]] = {}
+    for slot in sorted(slots, key=lambda s: s.starts_at):
+        by_day.setdefault(slot.starts_at.astimezone(CLINIC_TZ).date(), []).append(slot)
+    choices = []
+    for day in by_day.values():
+        if exact:
+            choices.append(min(day, key=lambda s: distance_in_minutes(s, exact)))
+        else:
+            choices.append(next((s for s in day if fits(s, part, None)), day[0]))
+        if len(choices) == 2:
+            break
+    return choices
 
 
 def describe_slot(slot: Slot) -> str:

@@ -11,11 +11,12 @@ import asyncio
 import os
 import time
 import wave
+from functools import cache
 from pathlib import Path
 
 from loguru import logger
 from pipecat.frames.frames import ErrorFrame
-from pipecat.observers.user_bot_latency_observer import LatencyBreakdown, UserBotLatencyObserver
+from pipecat.observers.user_bot_latency_observer import LatencyBreakdown, MeasuredFrom, UserBotLatencyObserver
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -38,9 +39,15 @@ from server.cost import dollars
 from server.model import LanguageModel, instructions, tools_for
 from server.phone import Ear, Gate, Meter, Mouth, let_alarms_through, quiet_logs, tool_handler
 from server.records import Records
-from server.speech import LocalEars, ears_and_voice, ready_ears, share_small_models, talking_speed
+from server.speech import LocalEars, LocalVoice, ears_and_voice, ready_ears, share_small_models, talking_speed
 
 RECORDINGS = os.getenv("RECORDINGS", "recordings")
+
+
+@cache
+def warm_speech() -> None:
+    share_small_models()
+    ready_ears()
 
 
 class Office:
@@ -57,8 +64,7 @@ class Office:
     async def open(cls) -> type["Office"]:
         async with cls._opening:
             if not cls._open:
-                share_small_models()
-                ready_ears()
+                warm_speech()
                 cls.clinic = HttpClinic(config.CLINIC_URL, config.CLINIC_TIMEOUT)
                 cls.store = Records(config.FRONTDESK_DB)
                 await cls.store.start()
@@ -123,6 +129,8 @@ async def bot(args: RunnerArguments) -> None:
         if RECORDINGS and ears:
             await tape.start_recording()
         await desk.start()
+        if isinstance(voice, LocalVoice):
+            voice.create_task(voice.prompts.prepare_preference(desk.doctors))
 
     @transport.event_handler("on_client_disconnected")
     async def on_client_disconnected(*_) -> None:  # type: ignore[no-untyped-def]
@@ -130,7 +138,7 @@ async def bot(args: RunnerArguments) -> None:
 
     @users_side.event_handler("on_user_turn_idle")
     async def on_user_turn_idle(_) -> None:  # type: ignore[no-untyped-def]
-        await desk.silence()
+        await mouth.idle()
 
     @users_side.event_handler("on_user_turn_stopped")
     async def on_user_turn_stopped(_, __, message: UserTurnStoppedMessage) -> None:  # type: ignore[no-untyped-def]
@@ -139,12 +147,7 @@ async def bot(args: RunnerArguments) -> None:
                 ears.forget()  # a noise is no part of what they say next
             await desk.caller_made_a_noise()
 
-    @latency.event_handler("on_latency_breakdown")
-    async def on_latency_breakdown(_, b: LatencyBreakdown) -> None:  # type: ignore[no-untyped-def]
-        if not desk.caller_has_spoken:
-            return  # the greeting is not a reply to anybody
-        parts = [{"what": c.label, "seconds": round(c.duration_secs, 3)} for c in b.contributions]
-        desk.note("latency", seconds=round(b.total_secs, 3), parts=parts)
+    track_replies(latency, desk)
 
     @worker.event_handler("on_pipeline_error")
     async def on_pipeline_error(_, frame: ErrorFrame) -> None:  # type: ignore[no-untyped-def]
@@ -167,6 +170,27 @@ async def bot(args: RunnerArguments) -> None:
         )
 
 
+def track_replies(latency: UserBotLatencyObserver, desk: Desk) -> None:
+    """Pipecat measures from the end of speech. An interruption can reset just the
+    breakdown to the start of the call, counting the whole greeting in a reply."""
+    elapsed: float | None = None
+
+    @latency.event_handler("on_latency_measured")
+    async def measured(_, seconds: float) -> None:  # type: ignore[no-untyped-def]
+        nonlocal elapsed
+        elapsed = seconds
+
+    @latency.event_handler("on_latency_breakdown")
+    async def breakdown(_, b: LatencyBreakdown) -> None:  # type: ignore[no-untyped-def]
+        nonlocal elapsed
+        seconds, elapsed = elapsed, None
+        if seconds is None or not desk.caller_has_spoken:
+            return
+        spans = b.contributions if b.measured_from is MeasuredFrom.USER_SILENCE else []
+        parts = [{"what": c.label, "seconds": round(c.duration_secs, 3)} for c in spans]
+        desk.note("latency", seconds=round(seconds, 3), parts=parts)
+
+
 def save(path: Path, audio: bytes, rate: int, channels: int) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with wave.open(str(path), "wb") as file:
@@ -179,4 +203,6 @@ def save(path: Path, audio: bytes, rate: int, channels: int) -> None:
 if __name__ == "__main__":
     from pipecat.runner.run import main
 
+    # As on the browser line, don't accept the first call until the voice is ready.
+    warm_speech()
     main()

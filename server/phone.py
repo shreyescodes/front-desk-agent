@@ -121,6 +121,11 @@ class Mouth(FrameProcessor):
         await self.push_frame(speech)
         await self.push_frame(end)
 
+    async def idle(self) -> None:
+        """Silence while the voice is still preparing a reply is ours, not the caller's."""
+        if not self._waiting and self.desk:
+            await self.desk.silence()
+
     async def came_out(self, line: Spoken, with_sound: bool) -> None:
         """The far end of the pipeline has let go of this line."""
         if not self._waiting.pop(line.id, None) or not self.desk:
@@ -225,6 +230,10 @@ def let_alarms_through(loudspeaker: Any, mouth: Mouth) -> None:
     play = loudspeaker.write_frame
 
     async def write_frame(frame: Frame) -> bool:
+        # The next audio may already be queued. Unmute at the marker in the playback
+        # queue itself, without waiting for Ear's downstream task to see it.
+        if isinstance(frame, AlarmStarts):
+            mouth.hushed = False
         hushed = mouth.hushed and isinstance(frame, OutputAudioRawFrame)
         return not hushed and bool(await play(frame))  # False: not played, so not recorded either
 

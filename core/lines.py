@@ -47,7 +47,7 @@ FIXED = {
         "Okay. The front desk will call you back to check your details and book your visit. "
         "Thanks for calling. Goodbye."
     ),
-    "no_slots": "I don't see anything open then. Is there another day that works?",
+    "no_slots": "I'm sorry, there's no availability then. Is there another date that works for you?",
     "shall_i": "Shall I book it?",
     "yes_or_no": "Is that a yes or a no?",
     "not_booked": "Okay, I haven't booked anything. What would you like instead?",
@@ -84,7 +84,10 @@ def need_preference(doctors: Sequence[Doctor]) -> str:
     return f"Would you like to see {names}, and which day works best?"
 
 
-def options(slots: Sequence[Slot]) -> str:
+UNAVAILABLE = "I'm sorry, that date isn't available."
+
+
+def options(slots: Sequence[Slot], *, other_dates: bool = False) -> str:
     """Dr. Patel has Tuesday, January 12 at 9 AM, 1:30 PM, or Wednesday, January 13 at 9 AM. ..."""
     same_doctor = len({s.doctor for s in slots}) == 1
     times, day = [], ""
@@ -95,7 +98,10 @@ def options(slots: Sequence[Slot]) -> str:
         day = today
     listed = times[0] if len(times) == 1 else ", ".join(times[:-1]) + f", or {times[-1]}"
     question = "Would that work?" if len(times) == 1 else "Which would you like?"
-    return f"{slots[0].doctor.name if same_doctor else 'The clinic'} has {listed}. {question}"
+    if other_dates and len(times) > 1:
+        question = "Which date works better for you?"
+    offer = f"{slots[0].doctor.name if same_doctor else 'The clinic'} has {listed}. {question}"
+    return f"{UNAVAILABLE} {offer}" if other_dates else offer
 
 
 def read_back(slot: Slot, patient: Patient) -> str:

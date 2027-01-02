@@ -303,3 +303,24 @@ async def test_hearing_again_without_the_emergency_check_is_noticed(monkeypatch:
 
 def test_every_state_is_reachable_or_final() -> None:
     assert {State.BOOKED, State.UNCONFIRMED, State.HANDED_OFF, State.LEFT} == policy_module.OVER
+
+
+async def test_counting_synthesis_as_caller_silence_is_noticed(monkeypatch: Patch) -> None:
+    from tests import test_prompt_audio
+
+    async def ignore_pending_audio(mouth: phone_module.Mouth) -> None:
+        await mouth.desk.silence()
+
+    monkeypatch.setattr(phone_module.Mouth, "idle", ignore_pending_audio)
+    with pytest.raises(AssertionError):
+        await test_prompt_audio.test_waiting_to_play_is_not_caller_silence()
+
+
+def test_caching_a_patient_read_back_is_noticed(monkeypatch: Patch) -> None:
+    from server import speech
+    from tests import test_prompt_audio
+
+    read_back = "That's Dr. Patel, Tuesday, January 12 at 10 AM, for Demo Patient."
+    monkeypatch.setattr(speech, "PUBLIC_PROMPTS", speech.PUBLIC_PROMPTS | {read_back})
+    with pytest.raises(AssertionError):
+        test_prompt_audio.test_reuses_only_fixed_prompt_audio()

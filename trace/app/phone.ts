@@ -5,7 +5,7 @@ export type Line = { hangUp: () => void };
 
 const message = (type: string, data: object) => JSON.stringify({ label: "rtvi-ai", type, id: type, data });
 
-export async function dial(ended: () => void): Promise<Line> {
+export async function dial(ended: () => void, connected: (callId: string) => void): Promise<Line> {
   const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
   const relays = await fetch("/api/relays").then((reply) => (reply.ok ? reply.json() : []), () => []);
   const pc = new RTCPeerConnection({ iceServers: relays });
@@ -42,7 +42,9 @@ export async function dial(ended: () => void): Promise<Line> {
     const headers = { "Content-Type": "application/json" };
     const reply = await fetch("/api/calls", { method: "POST", headers, body: JSON.stringify({ sdp, type }) });
     if (!reply.ok) throw new Error((await reply.json().catch(() => null))?.detail ?? "The agent did not pick up. Try again in a minute.");
-    await pc.setRemoteDescription(await reply.json());
+    const answer = await reply.json();
+    await pc.setRemoteDescription(answer);
+    if (!over) connected(answer.call);
   } catch (problem) {
     hangUp();
     throw problem;

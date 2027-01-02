@@ -344,7 +344,7 @@ INTRODUCTION = (
         "am an and appointment been before birth birthday born calling can could date day first full get hello here hey hi "
         "is it like make my name names need never new o on patient register registered s d ll m schedule see speaking st nd rd "
         "th there this time to visit want was doctor sorry number area code phone mobile digit digits whole wrong last "
-        "spell spelled spelling letter letters double".split()
+        "spell spelled spelling letter letters double myself namaste mera naam hai call".split()
     )
 )
 

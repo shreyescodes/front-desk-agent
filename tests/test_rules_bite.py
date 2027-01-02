@@ -324,3 +324,43 @@ def test_caching_a_patient_read_back_is_noticed(monkeypatch: Patch) -> None:
     monkeypatch.setattr(speech, "PUBLIC_PROMPTS", speech.PUBLIC_PROMPTS | {read_back})
     with pytest.raises(AssertionError):
         test_prompt_audio.test_reuses_only_fixed_prompt_audio()
+
+
+async def test_losing_spelled_letters_on_the_second_pass_is_noticed(monkeypatch: Patch) -> None:
+    from tests import test_voice_spelling
+
+    monkeypatch.setattr(phone_module, "spelled", lambda _: [])
+    with pytest.raises(AssertionError):
+        await test_voice_spelling.test_whole_turn_cannot_throw_away_a_clear_spelling()
+
+
+async def test_cutting_off_the_second_of_a_double_letter_is_noticed(monkeypatch: Patch) -> None:
+    from core import names
+    from tests import test_voice_spelling
+    from tests.phone import Phone
+
+    monkeypatch.setattr(names, "missed_double", lambda *_: False)
+    phone = Phone()
+    await phone.desk.start()
+    try:
+        with pytest.raises(AssertionError):
+            await test_voice_spelling.test_prefix_before_a_double_letter_is_not_the_complete_name(phone)
+    finally:
+        await phone.desk.ended()
+
+
+async def test_sending_rewritten_words_to_the_desk_is_noticed(monkeypatch: Patch) -> None:
+    from tests import test_vaani
+
+    monkeypatch.setenv("CALLER_LANGUAGE", "en-IN")
+    original = phone_module.Gate._words
+
+    async def use_model_text(gate: phone_module.Gate, frame: Any) -> str:
+        await original(gate, frame)
+        return phone_module.last_words(frame)
+
+    monkeypatch.setattr(phone_module.Gate, "_words", use_model_text)
+    with pytest.raises(AssertionError):
+        await test_vaani.test_introduction_preserves_the_callers_words(
+            "Myself Meera Joshi, born 6 February 1984.", "Meera Joshi"
+        )

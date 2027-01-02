@@ -678,6 +678,10 @@ SURELY_NOT = [("Suresh Hegde", "Maria Lopez"), ("Wei Chen", "Priya Raman"), ("No
 # is its own idea. Any other word may be a wish, and is the model's to understand.
 SURESH, MARIA_L = ("Suresh Hegde", date(1987, 3, 17)), ("Maria Lopez", date(1985, 3, 5))
 ONLY_WHO = [
+    ("Myself Suresh Hegde, 17 March 1987.", *SURESH),
+    ("Namaste. Mera naam Suresh Hegde hai. 17 March 1987.", *SURESH),
+    ("My good name is Suresh Hegde, 17 March 1987.", *SURESH),
+    ("Call me Suresh Hegde, 17 March 1987.", *SURESH),
     ("Hi, this is Suresh Hegde, born March 17th, 1987.", *SURESH),
     ("My name is Suresh Hegde and I was born on the seventeenth of March nineteen eighty seven", *SURESH),
     ("Good morning. Suresh Hegde. 17/03/1987.", *SURESH),
@@ -696,6 +700,8 @@ ONLY_WHO = [
     ("James O'Brien, June second two thousand and one", "James O'Brien", date(2001, 6, 2)),
 ]
 MORE_THAN_WHO = [
+    ("Myself Suresh Hegde, 17 March 1987. Kal 10 baje.", *SURESH),
+    ("Mera naam Suresh Hegde hai. 17 March 1987. Parso.", *SURESH),
     ("This is Suresh Hegde, 17 March 1987, tomorrow morning if you can.", *SURESH),
     ("Suresh Hegde, 17 March 1987. Can I see Dr. Shah?", *SURESH),
     ("Suresh Hegde, 17 March 1987. In the morning.", *SURESH),

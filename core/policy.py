@@ -135,6 +135,11 @@ class Policy:
             self.missing, self.nudges = half, 0
         return self._ask_who(half)
 
+    def clarify_last(self) -> str | None:
+        if self.missing != "clarify_last":
+            self.missing, self.nudges = "clarify_last", 0
+        return self._ask_who("clarify_last")
+
     def wants_the_date_again(self, has_birth_date: bool) -> bool:
         """The second try is their name in letters, and then their birth date. Either may have been misheard. We ask
         once: who has nothing to add meant the one we have."""
@@ -365,7 +370,7 @@ class Policy:
             self.state = State.HANDED_OFF
         return kind
 
-    def nothing_useful(self) -> str | None:
+    def nothing_useful(self, *, use_heard_name: bool = False) -> str | None:
         """The model heard the caller but had nothing to do. Ask for whatever this stage needs."""
         if self.state is State.IDENTIFY:
             return self._ask_who("need_identity")
@@ -373,7 +378,7 @@ class Policy:
             return self._once_more("new_or_not", NEITHER, "handoff")
         if self.state is State.SPELL and self.newcomer:
             half, who = self.newcomer.to_spell[0], self.newcomer
-            if self.asks and who.as_heard:  # they will not spell it. Then it is written the way we heard it
+            if self.asks and who.as_heard and use_heard_name:
                 return self.told_us(replace(who, to_spell=who.to_spell[1:]))
             return self._once_more(f"spell_{half}_again", NEW, "register_later")
         if self.state is State.BORN:

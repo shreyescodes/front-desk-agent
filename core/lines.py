@@ -24,13 +24,17 @@ FIXED = {
     # To say it again the same way is to be misheard the same way. Spelled out, it is another chance.
     # One question at a time: people stop for breath after the letters. need_birth_date comes next.
     "no_match": "I couldn't match those details. Could you spell your last name for me, letter by letter?",
+    "clarify_last": (
+        "I may have missed a letter. Please spell your last name again. "
+        "You can say double for a repeated letter."
+    ),
     # The same for everybody we could not find (R7): no such person, or the wrong birth date.
     "new_patient": "I still couldn't find you. Are you a new patient who would like to register?",
     "new_or_not": "Sorry, I didn't get that. Are you new to the clinic? Please say yes or no.",
     "spell_first": "Okay, let's get you registered. Please spell your first name for me, letter by letter.",
     "spell_first_again": "Let's go letter by letter. How do you spell your first name?",
     "spell_last": "Thanks. And your last name, letter by letter?",
-    "spell_last_again": "Sorry, letter by letter, please. How do you spell your last name?",
+    "spell_last_again": "Could you spell your last name again? You can say double for a repeated letter.",
     "born_again": "What's your date of birth? Please say the month by its name.",
     "need_phone": "Thanks. What's the best phone number to reach you?",
     "phone_again": (

@@ -74,7 +74,7 @@ def careful(said: list[str], tools: dict[str, Any], today: date) -> Call:
         offered = (
             tools["caller_answer"]["description"].split("whether to book ")[-1].split(". Label")[0].lower()
         )
-        if "day after" in now and (days := days_in(offered, today)):
+        if "day after" in now and "tomorrow" not in now and (days := days_in(offered, today)):
             after = (days[0] + timedelta(days=1)).isoformat()
             doctor = next((d for d in doctors if d.lower() in offered), "any")
             return "find_slots", {"doctor": doctor, "day_from": after, "day_to": after, "part_of_day": "any", "exact_time": time_in(offered)}  # fmt: skip
@@ -157,9 +157,21 @@ def name_in(said: list[str]) -> str | None:
     """The last full name they gave, because that is where a mistake is put right. Or a first name in one turn and
     the rest in a later one."""
     halves: list[str] = []
-    for turn in reversed(said):
+    for index in range(len(said) - 1, -1, -1):
+        turn = said[index]
         if runs := [r for r in spelled(turn) if len(r) > 2]:  # "Please spell your last name"
-            before = name_in(said[: said.index(turn)])
+            earlier = said[:index]
+            before = name_in(earlier)
+            if not before:
+                # A caller may give just a first name, pause, then spell the surname.
+                before = next(
+                    (
+                        parts[0]
+                        for s in reversed(earlier)
+                        if INTRO.search(s) and len(parts := _name_parts(s)) == 1
+                    ),
+                    None,
+                )
             return f"{before.split()[0]} {runs[-1].title()}" if before else None
         parts = _name_parts(turn)
         if len(parts) > 1:
@@ -217,7 +229,7 @@ def search_in(now: str, today: date, doctors: Sequence[str] = ()) -> dict[str, A
     if "today" in now:
         first = last = today
     if "tomorrow" in now:
-        first = last = today + timedelta(days=1)
+        first = last = today + timedelta(days=2 if "day after tomorrow" in now else 1)
     if days := days_in(now, today):
         first, last = days[0], days[-1]
     if "week" in now and not first:

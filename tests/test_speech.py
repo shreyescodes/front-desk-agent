@@ -97,6 +97,7 @@ def test_deepgram_is_told_which_english(
 ) -> None:
     monkeypatch.setenv("SPEECH", "deepgram")
     monkeypatch.setenv("DEEPGRAM_API_KEY", "none")
+    monkeypatch.delenv("CALLER_LANGUAGE", raising=False)  # exercise the default and the legacy setting
     monkeypatch.delenv("DEEPGRAM_LANGUAGE", raising=False)
     if given is not None:
         monkeypatch.setenv("DEEPGRAM_LANGUAGE", given)

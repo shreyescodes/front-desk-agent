@@ -126,6 +126,37 @@ LETTERS = {
 AS_IN = re.compile(r"(?<![a-z'])([a-z])[\s,.-]+(?:for|as in|is for|like|from)[\s,.-]+(?!double)[a-z]+", re.I)
 BETWEEN = {"uh", "um", "and", "then", "er", "dash", "hyphen", "comma"}
 SPACE = {"space", "gap"}
+CORRECTION = re.compile(r"\bi\s+(?=said\b|told\b|mean\b|meant\b|repeat\b|spelled\b|spelt\b)", re.I)
+
+
+def single_letter(words: str) -> bool:
+    """A fragment during spelling, not enough on its own to make a name."""
+    token = words.strip(" .,!?:-").lower()
+    return bool(re.fullmatch("[a-z]", token)) or token in LETTERS
+
+
+def missed_double(name: str, letters: str) -> bool:
+    """The last of a doubled pair was lost or heard as a different letter."""
+    expected = _bare(name)
+    if len(expected) < 3 or expected[-1] != expected[-2] or letters.endswith(expected[-2:]):
+        return False
+    # The spoken name can differ by a silent letter. Compare the stems by sound,
+    # but require the first of the pair explicitly before asking about the second.
+    stem = letters if letters.endswith(expected[-1]) else letters[:-1]
+    return (
+        stem.endswith(expected[-1])
+        and not stem.endswith(expected[-2:])
+        and sound(stem) == sound(expected[:-1])
+    )
+
+
+def confirms_double(name: str, words: str) -> bool:
+    """Only a reply about the doubled ending we just asked them to clarify."""
+    match = re.fullmatch(r"double[ -]+([a-z]+)", words.strip(" .,!").lower())
+    if not match:
+        return False
+    letter = LETTERS.get(match[1], match[1])
+    return len(letter) == 1 and _bare(name).endswith(letter * 2)
 
 
 def spelled(words: str) -> list[str]:
@@ -133,6 +164,8 @@ def spelled(words: str) -> list[str]:
 
     Speech to text may run them together in capitals. "Space" starts a new word in the same stretch."""
     text = AS_IN.sub(r"\1 ", words.replace("\u2019", "'"))
+    # In "A N I, I said" the first I is a letter and the second is a pronoun.
+    text = CORRECTION.sub("", text)
     text = re.sub(r"\bdouble[\s-]+(?:u|you)\b", "w", text, flags=re.I)
     runs, run, sure = list[str](), "", 0
     times = 1
@@ -168,7 +201,15 @@ def spelled_in(turns: Sequence[str]) -> list[str]:
     """The letters of several turns. "V E N" and "K A T E S H" are two halves. "L O P E Z" and "L O B E Z" are the same
     name twice, and the last one counts."""
     runs = list[str]()
-    for run in (run for turn in turns for run in spelled(turn)):
+    # A pause can leave one letter on either side of a turn boundary. Join only those
+    # fragments, so a complete spelling said twice still replaces the first attempt.
+    groups: list[str] = []
+    for turn in turns:
+        if groups and (single_letter(turn) or single_letter(groups[-1])):
+            groups[-1] += " " + turn
+        else:
+            groups.append(turn)
+    for run in (run for turn in groups for run in spelled(turn)):
         if runs and alike(run, runs[-1]) >= SAME:
             runs[-1] = run
         elif alike(run, "".join(runs)) >= SAME:
@@ -197,6 +238,10 @@ def spelled_names(
     whole = {
         half: (" " if " " in name else "").join(runs) for half, name in by_name.items()
     }  # a breath is no space
+    # The phonetic comparison collapses doubled letters. Wait for a possible final
+    # letter before moving on. A fresh spelling after the retry may override it.
+    if asked and not insist and missed_double(by_name[asked], run):
+        return {}
     if alike(run, by_name[closest]) >= SAME or not asked:
         return {closest: written(whole[closest], by_name[closest])}
     if so_far and alike(so_far + run, heard_as[0]) > max(SAME, alike(so_far, heard_as[0])):

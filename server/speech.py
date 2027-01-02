@@ -29,6 +29,7 @@ from pipecat.utils.time import time_now_iso8601
 
 from core import lines
 from core.clinic import Doctor
+from server import vaani
 from server.config import speech
 
 Sound = np.ndarray[Any, np.dtype[np.float32]]
@@ -60,7 +61,9 @@ def ears_and_voice() -> tuple[FrameProcessor | None, TTSService]:
         os.getenv("DEEPGRAM_URL") or "wss://api.deepgram.com"
     )  # evals/stand_in_speech.py, or their EU address
     aura = DeepgramTTSService.Settings(voice=os.getenv("DEEPGRAM_VOICE", "aura-2-helena-en"))
-    english = DeepgramSTTService.Settings(language=os.getenv("DEEPGRAM_LANGUAGE") or "en")
+    language = vaani.caller_language(os.environ)
+    # Vaani's Indian English transcription options on the existing streaming connection.
+    english = DeepgramSTTService.Settings(language=language, smart_format=language == "en-IN", punctuate=True)
     ears = DeepgramSTTService(api_key=key, base_url=url, settings=english)
     return ears, DeepgramTTSService(api_key=key, base_url=url, settings=aura)
 
@@ -409,6 +412,10 @@ def ready_ears() -> None:
         (WhisperEars if speech(os.environ) == "whisper" else LocalEars).ready()
         # Synthesize these once on startup instead of while the first caller waits.
         prompts = local_prompts()
-        for key in ("greeting", "found", "need_birth_date", "shall_i", "sending", "emergency", "crisis"):
+        for key in (
+            "greeting", "found", "need_identity", "need_birth_date", "no_match", "clarify_last",
+            "new_patient", "spell_first", "spell_first_again", "spell_last", "spell_last_again",
+            "need_phone", "shall_i", "sending", "emergency", "crisis",
+        ):  # fmt: skip
             prompts.render(lines.FIXED[key])
         prompts.render(lines.UNAVAILABLE)

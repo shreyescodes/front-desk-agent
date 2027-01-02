@@ -178,6 +178,24 @@ make prove     # is it safe? No keys, a few minutes
 make demo      # call it in your browser. No keys: a stand-in model, and speech on your machine (1.1 GB, once)
 ```
 
+### Indian English
+
+Local calls use `en-IN` by default. Try “Myself Meera Joshi”, “Mera naam Meera Joshi hai” or
+“Meera Joshi speaking” with fictional details. While choosing an appointment, “kal 10 baje”
+means tomorrow at ten and “parso” means the day after tomorrow. Listen to the date and time
+read back before confirming.
+
+The [Vaani adapter](server/vaani.py) adapts [Vaani’s booking parser](https://github.com/KathanModh259/vaani/blob/781ed476b0249c3ba3dbefa688e325e947cf5853/backend/llm_agent/booking_flow.py)
+for input to the model. The desk still checks the original transcript. Local speech recognition
+and the speaking voice stay on this machine. This covers specific phrases in Latin script, with
+replies in English. The clinic's timezone and booking rules are unchanged.
+
+For hosted Deepgram recognition, set `CALLER_LANGUAGE=en-IN` in `server/.env`. The existing
+`DEEPGRAM_LANGUAGE` is used when `CALLER_LANGUAGE` is unset. Hosted calls default to `en`.
+Set `CALLER_LANGUAGE=en` to turn off the Vaani rules locally.
+
+### Other checks
+
 `make prove` runs 1,073 tests, 20,000 simulated bad days and the 12 failures above, after the style and type checks. 32 of
 the tests each take one guard away and check that the simulation notices.
 

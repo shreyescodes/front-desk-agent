@@ -6,6 +6,7 @@ through _say, which only takes lines from lines.py.
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
@@ -16,11 +17,23 @@ from typing import Any
 from core import lines
 from core.booking import Bookings, describe
 from core.clinic import Clinic, ClinicDown, Doctor, Patient, Slot
-from core.names import may_be_the_same, name_words, spelled, spelled_names, whose
+from core.names import (
+    SAME,
+    alike,
+    confirms_double,
+    may_be_the_same,
+    missed_double,
+    name_words,
+    single_letter,
+    spelled,
+    spelled_names,
+    whose,
+)
 from core.policy import LONGEST_CALL, NEWCOMER, NO_ANSWER, TELL_US, Newcomer, Policy, Result, State
 from core.store import AlreadyOpen, Attempt, Store
 from core.when import CLINIC_TZ, Clock, spoken, window
 from core.words import (
+    DIGITS,
     a_piece,
     birth_date_in,
     birth_dates,
@@ -216,12 +229,25 @@ class Desk:
         if policy.state is State.REGISTER:
             await self._say(policy.new_or_not(words))
         elif policy.state in TELL_US:
-            if more := self._more_about_them(words):
+            letters = spelled(words)
+            spelling = policy.state is State.SPELL and (bool(letters) or single_letter(words))
+            token = words.strip(" .,!").lower()
+            if (
+                policy.state in (State.SPELL, State.PHONE)
+                and not spelling
+                and not letters
+                and token.isalpha()
+                and token not in DIGITS
+            ):
+                # A clipped syllable or an acknowledgement is neither a new spelling
+                # nor an attempt at ten digits. Give them time to finish.
+                self._later(self._unless_there_is_more(policy.state, False, fragment=True))
+            elif more := self._more_about_them(words):
                 await self._go_on(policy.told_us(more))
-            elif a_piece(words) or spelled(words):  # "984" (a breath) "506 7890"
+            elif a_piece(words) or spelling:  # "984" (a breath) "506 7890"
                 self._later(self._unless_there_is_more(policy.state, a_piece(words)))
             else:
-                await self._say(policy.nothing_useful())
+                await self._say(policy.nothing_useful(use_heard_name=use_previous_spelling(words)))
         elif policy.state is State.REGISTERING:
             await self._say("still_waiting")
         else:
@@ -242,10 +268,14 @@ class Desk:
                 self._found_in = self._turn
                 self._ask_the_model()
 
-    async def _unless_there_is_more(self, state: State, digits: bool) -> None:
+    async def _unless_there_is_more(self, state: State, digits: bool, *, fragment: bool = False) -> None:
         turn = self._turn
-        await self._pause(A_BEAT)
+        # An isolated letter needs time for the next one, even over a slow connection.
+        await self._pause(2.5 if state is State.SPELL and single_letter(self._last_words) else A_BEAT)
         if self._talking or turn != self._turn or self.policy.state is not state:
+            return
+        if fragment and (who := self.policy.newcomer):
+            await self._say("need_phone" if state is State.PHONE else f"spell_{who.to_spell[0]}_again")
             return
         number = state is State.PHONE and digits
         await self._say(self.policy.only_a_piece() if number else self.policy.nothing_useful())
@@ -255,16 +285,31 @@ class Desk:
         policy, who = self.policy, self.policy.newcomer
         if not who:
             return None
-        self._pieces.append(words)
+        if policy.state is State.SPELL and not (spelled(words) or single_letter(words)):
+            # On a retry, do not accept the rejected letters again just because
+            # the caller said "yeah" over the question.
+            if not (policy.asks and use_previous_spelling(words)):
+                return None
+        else:
+            self._pieces.append(words)
         so_far_said = " ".join(self._pieces)
         if policy.state is State.PHONE:
+            # A correction can arrive just as we start asking for a number.
+            if not a_piece(words) and (names := spelled_names([words], (who.first, who.last))):
+                if missed_double(who.last, names.get("last", "").lower()):
+                    return replace(who, to_spell=("last",))
+                if all(alike(value, getattr(who, half)) >= SAME for half, value in names.items()):
+                    return self._spelled(who, names)
             self._number += f" {words}"
             phone = phone_in(words) or phone_in(so_far_said)
             return replace(who, phone=phone) if phone else None
         if policy.state is State.BORN:
             born = birth_date_in(words) or birth_date_in(so_far_said)
             return replace(who, born=born) if born else None
-        asked, twice = who.to_spell[0], policy.asks > 0
+        asked = who.to_spell[0]
+        current = spelled(words)
+        repeated = bool(current and any(spelled(turn) == current for turn in self._pieces[:-1]))
+        twice = repeated or (policy.asks > 0 and not single_letter(words))
         so_far = who.first if asked == "last" else ""
         for insist in (False, True)[: 1 + twice]:
             for said in ([words], self._pieces):
@@ -502,6 +547,14 @@ class Desk:
             born = date.fromisoformat(str(args.get("date_of_birth")))
         except ValueError:
             born = None
+        previous = self.policy.newcomer
+        letters = spelled(self._last_words)
+        if self.policy.state is State.IDENTIFY and self.policy.missing == "clarify_last" and previous:
+            if confirms_double(previous.last, self._last_words):
+                letters = [previous.last.lower()]
+            elif not letters and not birth_date_in(self._last_words):
+                await self._say(self.policy.clarify_last())
+                return Handled("still waiting for the spelling")
         if self.policy.state is not State.IDENTIFY or not name or not born:
             await self._pause(A_BEAT)
             if self._talking or turn != self._turn:
@@ -512,6 +565,15 @@ class Desk:
         if turn != self._turn:
             return Handled("the caller said something else meanwhile")
         if not patient and self.policy.wants_the_date_again(bool(birth_date_in(self._second_try))):
+            if (
+                previous
+                and previous.as_heard
+                and previous.born
+                and letters
+                and missed_double(previous.last, letters[-1])
+            ):
+                await self._say(self.policy.clarify_last())
+                return Handled("check the spelling")
             await self._say(self.policy.still_need(has_name=True, has_birth_date=False))
             return Handled("half of the second try")
         if patient:  # so that the patient can see this call on their dashboard
@@ -522,9 +584,20 @@ class Desk:
             )
             return Handled("the front desk is already on an earlier request")
         first, _, last = (name.title() if name.islower() else name).partition(" ")
-        self._heard_as = (first, last)
-        as_heard = said_exactly(self._all_words, name)  # if not, it may be the model's own invention
-        new = Newcomer(first, last, born_as_said(self._all_words, born), as_heard=as_heard)
+        # For registration only, prefer a fresh spelling that agrees with the name
+        # the caller actually said. The model can add a letter from "I said".
+        if (
+            previous
+            and previous.as_heard
+            and letters
+            and previous.first.lower() == first.lower()
+            and previous.last.lower() == letters[-1]
+        ):
+            new = replace(previous, born=born_as_said(self._all_words, born), to_spell=("first",))
+        else:
+            as_heard = said_exactly(self._all_words, name)
+            new = Newcomer(first, last, born_as_said(self._all_words, born), as_heard=as_heard)
+        self._heard_as = (new.first, new.last)
         self._second_try = ""
         await self._say(self.policy.matched(patient, new))
         if not patient:
@@ -836,6 +909,10 @@ REASONS = {
     "not_a_booking": "wanted something other than a new booking",
     "medical_question": "asked a medical question",
 }
+
+
+def use_previous_spelling(words: str) -> bool:
+    return bool(re.search(r"\b(?:usual way|like it sounds|i (?:already )?told you)\b", words, re.I))
 
 
 def fits(slot: Slot, part_of_day: Any, exact_time: Any) -> bool:

@@ -6,6 +6,7 @@ Gate shows each finished turn to the desk before the model sees it. Mouth throws
 model writes and is the only thing that can speak. Ear reports which lines were really heard.
 """
 
+import os
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -31,8 +32,10 @@ from pipecat.processors.frameworks.rtvi import RTVIServerMessageFrame
 from pipecat.services.llm_service import FunctionCallParams
 
 from core.desk import ALARMS, Desk, Spoken
+from core.names import spelled
 from core.policy import State
 from core.words import urgent
+from server import vaani
 from server.model import tools_for
 from server.speech import LocalEars
 
@@ -66,6 +69,7 @@ class Gate(FrameProcessor):
     def __init__(self, desk: Desk, ears: LocalEars | None = None) -> None:
         super().__init__()
         self._desk, self._ears = desk, ears
+        self._indian_english = vaani.caller_language(os.environ) == "en-IN"
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
@@ -78,20 +82,24 @@ class Gate(FrameProcessor):
         await self.push_frame(frame, direction)
 
     async def _words(self, frame: LLMContextFrame) -> str:
-        """What they said, for the desk and for the model."""
+        """The desk checks the original words, even when the model gets a clearer introduction."""
         pieces = last_words(frame)
-        if not self._ears:
-            return pieces
-        if self._desk.policy.state not in ASKING_WHO or urgent(pieces):  # R8: hearing again may not lose it
-            self._ears.forget()
-            return pieces
-        whole = await self._ears.whole_turn()
-        if not whole:
-            return pieces
-        users = [m for m in frame.context.messages if isinstance(m, dict) and m.get("role") == "user"]
-        if users:
-            users[-1]["content"] = whole
-        return whole
+        heard = pieces
+        state = self._desk.policy.state
+        if self._ears:
+            if state not in ASKING_WHO or urgent(pieces):
+                self._ears.forget()
+            else:
+                whole = await self._ears.whole_turn()
+                # Keep explicit letters lost on the second pass. Alarms on either pass take priority.
+                if whole and (urgent(whole) or not spelled(pieces) or spelled(whole)):
+                    heard = whole
+        model = vaani.for_model(heard, state) if self._indian_english else heard
+        if model != pieces:
+            users = [m for m in frame.context.messages if isinstance(m, dict) and m.get("role") == "user"]
+            if users:
+                users[-1]["content"] = model
+        return heard
 
 
 class Mouth(FrameProcessor):
